@@ -133,7 +133,8 @@ export default function AdminPage() {
   const [subPestanaGestion, setSubPestanaGestion] = useState<'productos_venta' | 'usuarios' | 'sedes'>('productos_venta');
   const [sedeSeleccionadaId, setSedeSeleccionadaId] = useState<number | null>(null);
   const [listaProductosVenta, setListaProductosVenta] = useState<any[]>([]);
-  const [categoriasTablaProducto, setCategoriasTablaProducto] = useState<string[]>([]);
+  const [categoriasProductosVenta, setCategoriasProductosVenta] = useState<string[]>([]);
+  const [todosProductosVentaGlobal, setTodosProductosVentaGlobal] = useState<any[]>([]);
   const [listaUsuariosGestion, setListaUsuariosGestion] = useState<any[]>([]);
   const [cargandoModulo10, setCargandoModulo10] = useState<boolean>(false);
   const [preciosEditados, setPreciosEditados] = useState<{ [id: number]: string }>({});
@@ -145,9 +146,15 @@ export default function AdminPage() {
 
   // ESTADOS CREAR PRODUCTO
   const [mostrarModalNuevoProdVenta, setMostrarModalNuevoProdVenta] = useState<boolean>(false);
+  const [modoCreacionProducto, setModoCreacionProducto] = useState<'existente' | 'nuevo'>('existente');
+  const [productoExistenteSeleccionado, setProductoExistenteSeleccionado] = useState<any | null>(null);
+  const [busquedaProductoExistente, setBusquedaProductoExistente] = useState<string>('');
+  const [filtroCatProductoExistente, setFiltroCatProductoExistente] = useState<string>('TODAS');
   const [nuevoProdVentaNombre, setNuevoProdVentaNombre] = useState<string>('');
   const [nuevoProdVentaPrecio, setNuevoProdVentaPrecio] = useState<number | ''>('');
   const [nuevoProdVentaCategoria, setNuevoProdVentaCategoria] = useState<string>('');
+  const [usarNuevaCategoria, setUsarNuevaCategoria] = useState<boolean>(false);
+  const [nuevaCategoriaTexto, setNuevaCategoriaTexto] = useState<string>('');
   const [nuevoProdCuentaInventario, setNuevoProdCuentaInventario] = useState<boolean>(false);
   const [nuevoProdTipoInventario, setNuevoProdTipoInventario] = useState<'empaque' | 'paleta'>('empaque');
   const [nuevoProdNombreInventario, setNuevoProdNombreInventario] = useState<string>('');
@@ -161,11 +168,11 @@ export default function AdminPage() {
   const [nuevaSedeNombre, setNuevaSedeNombre] = useState<string>('');
   const [guardandoNuevaSede, setGuardandoNuevaSede] = useState<boolean>(false);
 
-  // CATEGORÍAS EXCLUSIVAMENTE DE LA TABLA PRODUCTO (COLUMNA CATEGORIA)
+  // CATEGORÍAS DE LA TABLA PRODUCTOS_PARA_VENTA
   const categoriasDisponibles = (() => {
-    if (categoriasTablaProducto.length > 0) return categoriasTablaProducto;
+    if (categoriasProductosVenta.length > 0) return categoriasProductosVenta;
     const mapaCats = new Map<string, string>();
-    productosBD.forEach((item: any) => {
+    todosProductosVentaGlobal.forEach((item: any) => {
       const catRaw = String(item?.categoria || '').trim();
       if (!catRaw) return;
       const clave = catRaw.toLowerCase();
@@ -176,8 +183,83 @@ export default function AdminPage() {
     const ordenadas = Array.from(mapaCats.values()).sort((a, b) =>
       a.localeCompare(b, 'es', { sensitivity: 'base' })
     );
-    return ordenadas.length > 0 ? ordenadas : ['Insumo', 'Paleta'];
+    return ordenadas.length > 0 ? ordenadas : ['bebidas', 'malteadas', 'obleas', 'paletas', 'soft', 'yogurnetos'];
   })();
+
+  // PRODUCTOS EXISTENTES EXCLUSIVAMENTE DE LA TABLA PRODUCTOS_PARA_VENTA
+  const productosExistentesUnificados = (() => {
+    const mapa = new Map<
+      string,
+      {
+        id: number;
+        sede_id: number;
+        nombre: string;
+        precio: number;
+        categoria: string;
+        activo: boolean;
+        stock: number;
+        empaque_id: number | null;
+        yaEnSedeActual: boolean;
+      }
+    >();
+
+    const nombresEnSedeActual = new Set(
+      listaProductosVenta.map((item) =>
+        String(item.nombre || item.producto || '').trim().toLowerCase()
+      )
+    );
+
+    todosProductosVentaGlobal.forEach((pv: any) => {
+      const nombreLimpio = String(pv?.nombre || pv?.producto || '').trim();
+      if (!nombreLimpio) return;
+      const clave = nombreLimpio.toLowerCase();
+      const existente = mapa.get(clave);
+
+      const candidato = {
+        id: Number(pv.id),
+        sede_id: Number(pv.sede_id),
+        nombre: nombreLimpio,
+        precio: Number(pv.precio ?? pv.precio_venta ?? 0),
+        categoria: String(pv.categoria || '').trim() || 'general',
+        activo: pv.activo !== false,
+        stock: Number(pv.stock ?? 0),
+        empaque_id: pv.empaque_id !== undefined && pv.empaque_id !== null ? Number(pv.empaque_id) : null,
+        yaEnSedeActual: nombresEnSedeActual.has(clave)
+      };
+
+      if (!existente) {
+        mapa.set(clave, candidato);
+      } else {
+        const nuevoTieneMasDatos =
+          (existente.empaque_id === null && candidato.empaque_id !== null) ||
+          (existente.precio <= 0 && candidato.precio > 0);
+        if (nuevoTieneMasDatos) {
+          mapa.set(clave, candidato);
+        }
+      }
+    });
+
+    return Array.from(mapa.values()).sort((a, b) =>
+      a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' })
+    );
+  })();
+
+  const productosExistentesFiltrados = productosExistentesUnificados.filter((item) => {
+    const coincideCat =
+      filtroCatProductoExistente === 'TODAS' ||
+      item.categoria.toLowerCase() === filtroCatProductoExistente.toLowerCase();
+    const q = busquedaProductoExistente
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    if (!q) return coincideCat;
+    const nombreNorm = item.nombre
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    return coincideCat && nombreNorm.includes(q);
+  });
 
   useEffect(() => {
     cargarDatosAdmin();
@@ -197,9 +279,12 @@ export default function AdminPage() {
         if (sedeSeleccionadaId !== null) {
           query = query.eq('sede_id', sedeSeleccionadaId);
         }
-        const [{ data, error }, { data: catsProductoData }] = await Promise.all([
+        const [
+          { data, error },
+          { data: todosProductosVentaData }
+        ] = await Promise.all([
           query,
-          supabase.from('producto').select('categoria')
+          supabase.from('productos_para_venta').select('*')
         ]);
 
         if (error) {
@@ -209,20 +294,24 @@ export default function AdminPage() {
           setListaProductosVenta(data || []);
         }
 
-        if (catsProductoData) {
+        if (todosProductosVentaData) {
+          setTodosProductosVentaGlobal(todosProductosVentaData);
+
           const mapaCats = new Map<string, string>();
-          catsProductoData.forEach((item: any) => {
+          todosProductosVentaData.forEach((item: any) => {
             const catRaw = String(item?.categoria || '').trim();
-            if (!catRaw) return;
-            const clave = catRaw.toLowerCase();
-            if (!mapaCats.has(clave)) {
-              mapaCats.set(clave, catRaw);
+            if (catRaw) {
+              const clave = catRaw.toLowerCase();
+              if (!mapaCats.has(clave)) {
+                mapaCats.set(clave, catRaw);
+              }
             }
           });
+
           const ordenadas = Array.from(mapaCats.values()).sort((a, b) =>
             a.localeCompare(b, 'es', { sensitivity: 'base' })
           );
-          setCategoriasTablaProducto(ordenadas);
+          setCategoriasProductosVenta(ordenadas);
         }
       } else if (subPestanaGestion === 'usuarios') {
         const { data, error } = await supabase.from('usuario').select('*');
@@ -1216,45 +1305,98 @@ export default function AdminPage() {
 
   async function crearProductoVentaBD() {
     if (!nuevoProdVentaNombre.trim() || nuevoProdVentaPrecio === '') {
-      alert('⚠️ Ingrese el nombre y precio del producto.');
+      alert('⚠️ Seleccione o ingrese el nombre y el precio del producto.');
       return;
     }
 
-    const nombreItemInventario = (nuevoProdNombreInventario.trim() || nuevoProdVentaNombre.trim());
+    const yaExisteEnSede = listaProductosVenta.some(
+      (item) =>
+        String(item.nombre || item.producto || '').trim().toLowerCase() ===
+        nuevoProdVentaNombre.trim().toLowerCase()
+    );
+    if (yaExisteEnSede) {
+      alert('⚠️ Este producto ya está registrado en esta sede.');
+      return;
+    }
+
+    const categoriaElegida = usarNuevaCategoria
+      ? nuevaCategoriaTexto.trim()
+      : (nuevoProdVentaCategoria.trim() || categoriasDisponibles[0] || 'general');
+
+    if (!categoriaElegida) {
+      alert('⚠️ Seleccione o escriba una categoría.');
+      return;
+    }
+
+    const nombreItemInventario = nuevoProdNombreInventario.trim() || nuevoProdVentaNombre.trim();
     if (nuevoProdCuentaInventario && !nombreItemInventario) {
       alert('⚠️ Ingrese el nombre del ítem para el inventario diario.');
       return;
     }
 
     setGuardandoNuevoProd(true);
-    const categoriaElegida = nuevoProdVentaCategoria.trim() || categoriasDisponibles[0] || 'Insumo';
 
     try {
-      // 1. Insertar producto para venta en la sede
-      const { error } = await supabase.from('productos_para_venta').insert([{
-        nombre: nuevoProdVentaNombre.trim(),
-        precio: Number(nuevoProdVentaPrecio),
-        categoria: categoriaElegida,
-        sede_id: sedeSeleccionadaId,
-        activo: true
-      }]);
+      let empaqueIdFinal: number | null =
+        modoCreacionProducto === 'existente' &&
+        productoExistenteSeleccionado?.empaque_id !== undefined &&
+        productoExistenteSeleccionado?.empaque_id !== null
+          ? Number(productoExistenteSeleccionado.empaque_id)
+          : null;
 
-      if (error) {
-        alert(`⚠️ No se pudo registrar el producto: ${error.message}`);
-        return;
+      let mensajeInventario = '';
+
+      if (empaqueIdFinal !== null && sedeSeleccionadaId !== null) {
+        const empaqueOrigen = inventarioEmpaquesSedesBD.find(
+          (e) => Number(e.id) === Number(empaqueIdFinal)
+        );
+        if (empaqueOrigen && Number(empaqueOrigen.sede_id) !== Number(sedeSeleccionadaId)) {
+          const empaqueEnSedeDestino = inventarioEmpaquesSedesBD.find(
+            (e) =>
+              Number(e.sede_id) === Number(sedeSeleccionadaId) &&
+              String(e.nombre || '').trim().toLowerCase() ===
+                String(empaqueOrigen.nombre || '').trim().toLowerCase()
+          );
+
+          if (empaqueEnSedeDestino) {
+            empaqueIdFinal = Number(empaqueEnSedeDestino.id);
+          } else {
+            const payloadEmpaqueAuto = {
+              sede_id: sedeSeleccionadaId,
+              tipo: empaqueOrigen.tipo || 'empaque',
+              nombre: empaqueOrigen.nombre,
+              stock: 0,
+              diferencia: 0,
+              fecha_actualizacion: new Date().toISOString(),
+              vendidas: 0
+            };
+
+            const { data: nuevoEmpAuto } = await supabase
+              .from('inventario_empaques_sedes')
+              .insert([payloadEmpaqueAuto])
+              .select('id')
+              .single();
+
+            if (nuevoEmpAuto?.id) {
+              empaqueIdFinal = Number(nuevoEmpAuto.id);
+              mensajeInventario += `\n📦 Empaque "${empaqueOrigen.nombre}" creado automáticamente en esta sede.`;
+            }
+          }
+        }
       }
 
-      // 2. Si se cuenta todos los días, registrar en inventario_empaques_sedes
-      let mensajeInventario = '';
       if (nuevoProdCuentaInventario && sedeSeleccionadaId !== null) {
-        const yaExisteEnInventario = inventarioEmpaquesSedesBD.some(
+        const existenteEnInv = inventarioEmpaquesSedesBD.find(
           (item) =>
             Number(item.sede_id) === Number(sedeSeleccionadaId) &&
             String(item.nombre || '').trim().toLowerCase() === nombreItemInventario.toLowerCase()
         );
 
-        if (yaExisteEnInventario) {
-          mensajeInventario = `\nℹ️ "${nombreItemInventario}" ya existía en el inventario diario de esta sede.`;
+        if (existenteEnInv) {
+          if (empaqueIdFinal === null && existenteEnInv.id) {
+            empaqueIdFinal = Number(existenteEnInv.id);
+          }
+          mensajeInventario += `\nℹ️ "${nombreItemInventario}" ya existía en el inventario diario de esta sede.`;
         } else {
           const payloadInventario = {
             sede_id: sedeSeleccionadaId,
@@ -1266,11 +1408,12 @@ export default function AdminPage() {
             vendidas: 0
           };
 
-          let { error: errorInv } = await supabase
+          let { data: invCreado, error: errorInv } = await supabase
             .from('inventario_empaques_sedes')
-            .insert([payloadInventario]);
+            .insert([payloadInventario])
+            .select('id')
+            .single();
 
-          // Fallback por si la secuencia de ID en Supabase está desfasada
           if (
             errorInv &&
             (errorInv.message.includes('id') || errorInv.message.includes('duplicate key'))
@@ -1281,24 +1424,59 @@ export default function AdminPage() {
             );
             const retryInv = await supabase
               .from('inventario_empaques_sedes')
-              .insert([{ ...payloadInventario, id: maxId + 1 }]);
+              .insert([{ ...payloadInventario, id: maxId + 1 }])
+              .select('id')
+              .single();
+            invCreado = retryInv.data;
             errorInv = retryInv.error;
           }
 
           if (errorInv) {
             console.error('Error registrando en inventario_empaques_sedes:', errorInv);
-            mensajeInventario = `\n⚠️ Producto creado, pero hubo un error agregándolo al inventario diario: ${errorInv.message}`;
+            mensajeInventario += `\n⚠️ Hubo un error agregándolo al inventario diario: ${errorInv.message}`;
           } else {
-            mensajeInventario = `\n📦 Agregado al conteo diario como "${nombreItemInventario}" (${nuevoProdTipoInventario}).`;
+            if (empaqueIdFinal === null && invCreado?.id) {
+              empaqueIdFinal = Number(invCreado.id);
+            }
+            mensajeInventario += `\n📦 Agregado al conteo diario como "${nombreItemInventario}" (${nuevoProdTipoInventario}).`;
           }
         }
       }
 
-      alert(`✅ Producto registrado correctamente${mensajeInventario}`);
+      const payloadProductoVenta = {
+        nombre: nuevoProdVentaNombre.trim(),
+        precio: Number(nuevoProdVentaPrecio),
+        categoria: categoriaElegida,
+        sede_id: sedeSeleccionadaId,
+        activo: true,
+        stock: Number(productoExistenteSeleccionado?.stock ?? 0),
+        empaque_id: empaqueIdFinal
+      };
+
+      let { error } = await supabase
+        .from('productos_para_venta')
+        .insert([payloadProductoVenta]);
+
+      if (error && error.message.includes('empaque_id')) {
+        const retrySinEmpaque = await supabase
+          .from('productos_para_venta')
+          .insert([{ ...payloadProductoVenta, empaque_id: null }]);
+        error = retrySinEmpaque.error;
+      }
+
+      if (error) {
+        alert(`⚠️ No se pudo registrar el producto: ${error.message}`);
+        return;
+      }
+
+      alert(`✅ Producto registrado correctamente en la sede${mensajeInventario}`);
       setMostrarModalNuevoProdVenta(false);
+      setProductoExistenteSeleccionado(null);
       setNuevoProdVentaNombre('');
       setNuevoProdVentaPrecio('');
       setNuevoProdVentaCategoria('');
+      setUsarNuevaCategoria(false);
+      setNuevaCategoriaTexto('');
       setNuevoProdCuentaInventario(false);
       setNuevoProdTipoInventario('empaque');
       setNuevoProdNombreInventario('');
@@ -1339,7 +1517,6 @@ export default function AdminPage() {
 
       let { error } = await supabase.from('sede').insert([payloadBase]);
 
-      // Si la secuencia de ID está desfasada (ej. tras el ID 11), asigna max(id) + 1
       if (
         error &&
         (error.message.includes('id') || error.message.includes('duplicate key'))
@@ -1388,13 +1565,13 @@ export default function AdminPage() {
         </div>
         <div className="flex gap-2">
           <button
-            onClick={() => { cargarDatosAdmin(); router.refresh(); }}
+            onClick={() => window.location.reload()}
             className="bg-emerald-700 hover:bg-emerald-600 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-emerald-400 cursor-pointer flex items-center gap-1"
           >
-            🔄 Actualizar
+            🔄 Recargar
           </button>
           <button
-            onClick={() => { router.back(); setTimeout(() => router.refresh(), 100); }}
+            onClick={() => router.push('/')}
             className="bg-[#031d35] hover:bg-[#003d6d] px-3 py-1.5 rounded-xl text-xs font-bold border border-[#0066b3] cursor-pointer"
           >
             Volver
@@ -1752,9 +1929,9 @@ export default function AdminPage() {
               <div className="p-3 pt-0 space-y-3 border-t border-[#0066b3]/30 bg-[#031d35]/60">
 
                 <div className="grid grid-cols-3 gap-1.5 pt-3">
-          <button onClick={() => setSubPestanaCierres('caja')} className={`py-2 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaCierres === 'caja' ? 'bg-emerald-700 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>💵 Cierres</button>
-                  <button onClick={() => setSubPestanaCierres('descuadres')} className={`py-2 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaCierres === 'descuadres' ? 'bg-emerald-700 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>🔍 Descuadres</button>
-                  <button onClick={() => setSubPestanaCierres('gastos')} className={`py-2 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaCierres === 'gastos' ? 'bg-emerald-700 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>📉 Gastos</button>
+                  <button onClick={() => setSubPestanaCierres('caja')} className={`py-2 rounded-xl font-extrabold text-[10px] uppercase border cursor-pointer ${subPestanaCierres === 'caja' ? 'bg-emerald-700 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>💵 Cierres</button>
+                  <button onClick={() => setSubPestanaCierres('descuadres')} className={`py-2 rounded-xl font-extrabold text-[10px] uppercase border cursor-pointer ${subPestanaCierres === 'descuadres' ? 'bg-emerald-700 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>🔍 Descuadres</button>
+                  <button onClick={() => setSubPestanaCierres('gastos')} className={`py-2 rounded-xl font-extrabold text-[10px] uppercase border cursor-pointer ${subPestanaCierres === 'gastos' ? 'bg-emerald-700 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>📉 Gastos</button>
                 </div>
 
                 {subPestanaCierres === 'caja' && (
@@ -2330,9 +2507,9 @@ export default function AdminPage() {
             {moduloAbierto === 'gestion_sistema' && (
               <div className="p-3 pt-0 space-y-3 border-t border-fuchsia-500/30 bg-[#031d35]/70">
                 <div className="grid grid-cols-3 gap-1.5 pt-3">
-                  <button onClick={() => setSubPestanaGestion('productos_venta')} className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaGestion === 'productos_venta' ? 'bg-fuchsia-700 border-fuchsia-400 text-white' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>🏷️ Productos</button>
-                  <button onClick={() => setSubPestanaGestion('usuarios')} className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaGestion === 'usuarios' ? 'bg-fuchsia-700 border-fuchsia-400 text-white' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>👤 Usuarios</button>
-                  <button onClick={() => setSubPestanaGestion('sedes')} className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaGestion === 'sedes' ? 'bg-fuchsia-700 border-fuchsia-400 text-white' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>🏢 Sedes</button>
+                  <button onClick={() => setSubPestanaGestion('productos_venta')} className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border cursor-pointer ${subPestanaGestion === 'productos_venta' ? 'bg-fuchsia-700 border-fuchsia-400 text-white' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>🏷️ Productos</button>
+                  <button onClick={() => setSubPestanaGestion('usuarios')} className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border cursor-pointer ${subPestanaGestion === 'usuarios' ? 'bg-fuchsia-700 border-fuchsia-400 text-white' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>👤 Usuarios</button>
+                  <button onClick={() => setSubPestanaGestion('sedes')} className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border cursor-pointer ${subPestanaGestion === 'sedes' ? 'bg-fuchsia-700 border-fuchsia-400 text-white' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>🏢 Sedes</button>
                 </div>
 
                 {subPestanaGestion === 'productos_venta' && (
@@ -2353,9 +2530,15 @@ export default function AdminPage() {
                       </div>
                       <button
                         onClick={() => {
+                          setModoCreacionProducto('existente');
+                          setProductoExistenteSeleccionado(null);
+                          setBusquedaProductoExistente('');
+                          setFiltroCatProductoExistente('TODAS');
                           setNuevoProdVentaNombre('');
                           setNuevoProdVentaPrecio('');
-                          setNuevoProdVentaCategoria(categoriasDisponibles[0] || 'Insumo');
+                          setNuevoProdVentaCategoria(categoriasDisponibles[0] || 'bebidas');
+                          setUsarNuevaCategoria(false);
+                          setNuevaCategoriaTexto('');
                           setNuevoProdCuentaInventario(false);
                           setNuevoProdTipoInventario('empaque');
                           setNuevoProdNombreInventario('');
@@ -2391,7 +2574,10 @@ export default function AdminPage() {
                                 <div className="flex justify-between items-center">
                                   <div>
                                     <span className="font-bold text-white block">{nombreProd}</span>
-                                    <span className="text-[10px] text-sky-300 uppercase font-semibold">Cat: {p.categoria || 'Insumo'}</span>
+                                    <span className="text-[10px] text-sky-300 uppercase font-semibold">
+                                      Cat: {p.categoria || 'general'}
+                                      {p.empaque_id ? ` • Empaque #${p.empaque_id}` : ''}
+                                    </span>
                                   </div>
                                   <button
                                     onClick={() => toggleEstadoProducto(idProd, estadoActivo)}
@@ -2579,26 +2765,194 @@ export default function AdminPage() {
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50 font-sans">
           <div className="bg-[#0b2b48] border-2 border-fuchsia-400 rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex justify-between items-center border-b border-[#0066b3] pb-2">
-              <h3 className="text-xs font-black text-white uppercase">➕ Crear Producto</h3>
+              <h3 className="text-xs font-black text-white uppercase">
+                ➕ Agregar Producto a {sedeSeleccionadaId !== null ? getNombreSede(sedeSeleccionadaId) : 'Sede'}
+              </h3>
               <button onClick={() => setMostrarModalNuevoProdVenta(false)} className="text-sky-300 font-bold cursor-pointer">✕</button>
             </div>
+
+            {/* SELECTOR DE ORIGEN: EXISTENTE VS NUEVO */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setModoCreacionProducto('existente');
+                  setProductoExistenteSeleccionado(null);
+                  setNuevoProdVentaNombre('');
+                  setNuevoProdVentaPrecio('');
+                  setUsarNuevaCategoria(false);
+                }}
+                className={`py-2.5 px-2 rounded-xl font-black text-[11px] uppercase border cursor-pointer transition-all ${
+                  modoCreacionProducto === 'existente'
+                    ? 'bg-[#0078d4] border-sky-300 text-white shadow'
+                    : 'bg-[#031d35] border-[#0066b3] text-sky-300'
+                }`}
+              >
+                📋 Producto Existente
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModoCreacionProducto('nuevo');
+                  setProductoExistenteSeleccionado(null);
+                  setNuevoProdVentaNombre('');
+                  setNuevoProdVentaPrecio('');
+                }}
+                className={`py-2.5 px-2 rounded-xl font-black text-[11px] uppercase border cursor-pointer transition-all ${
+                  modoCreacionProducto === 'nuevo'
+                    ? 'bg-fuchsia-700 border-fuchsia-300 text-white shadow'
+                    : 'bg-[#031d35] border-[#0066b3] text-sky-300'
+                }`}
+              >
+                ✨ Producto Nuevo
+              </button>
+            </div>
+
             <div className="space-y-3 text-xs">
-              <div>
-                <label className="text-[11px] text-sky-200 font-bold block mb-1">Nombre *:</label>
-                <input
-                  type="text"
-                  placeholder="Ej. Malteada de Fresa"
-                  value={nuevoProdVentaNombre}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setNuevoProdVentaNombre(val);
-                    if (!nuevoProdInventarioEditadoManual) {
-                      setNuevoProdNombreInventario(val);
-                    }
-                  }}
-                  className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none"
-                />
-              </div>
+              {modoCreacionProducto === 'existente' ? (
+                <div className="space-y-2 bg-[#031d35] border border-[#0066b3] p-2.5 rounded-xl">
+                  <div className="flex justify-between items-center">
+                    <span className="text-[10px] text-sky-300 font-extrabold uppercase">
+                      Productos de Venta ({productosExistentesFiltrados.length}):
+                    </span>
+                    {nuevoProdVentaNombre && (
+                      <span className="text-[10px] text-emerald-300 font-black truncate max-w-[140px]">
+                        ✓ {nuevoProdVentaNombre}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* FILTRO RÁPIDO POR CATEGORÍA DE PRODUCTOS_PARA_VENTA */}
+                  <div className="flex gap-1 overflow-x-auto pb-1">
+                    <button
+                      type="button"
+                      onClick={() => setFiltroCatProductoExistente('TODAS')}
+                      className={`px-2 py-1 rounded text-[9px] font-black uppercase cursor-pointer shrink-0 ${
+                        filtroCatProductoExistente === 'TODAS'
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-[#0b2b48] text-sky-300 border border-[#0066b3]'
+                      }`}
+                    >
+                      Todos
+                    </button>
+                    {categoriasDisponibles.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setFiltroCatProductoExistente(cat)}
+                        className={`px-2 py-1 rounded text-[9px] font-black uppercase cursor-pointer shrink-0 ${
+                          filtroCatProductoExistente.toLowerCase() === cat.toLowerCase()
+                            ? 'bg-amber-600 text-white'
+                            : 'bg-[#0b2b48] text-sky-300 border border-[#0066b3]'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* BUSCADOR DE PRODUCTOS EXISTENTES */}
+                  <input
+                    type="text"
+                    placeholder="🔍 Buscar en productos para venta..."
+                    value={busquedaProductoExistente}
+                    onChange={(e) => setBusquedaProductoExistente(e.target.value)}
+                    className="w-full bg-[#0b2b48] border border-[#0066b3] text-white px-2.5 py-1.5 rounded-lg outline-none text-xs"
+                  />
+
+                  {/* LISTA TÁCTIL DE PRODUCTOS_PARA_VENTA */}
+                  <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
+                    {productosExistentesFiltrados.length === 0 ? (
+                      <p className="text-center text-[11px] text-sky-300 py-3">
+                        No hay coincidencias en productos para venta.
+                      </p>
+                    ) : (
+                      productosExistentesFiltrados.map((item) => {
+                        const seleccionado =
+                          nuevoProdVentaNombre.trim().toLowerCase() === item.nombre.toLowerCase();
+
+                        return (
+                          <button
+                            key={item.nombre}
+                            type="button"
+                            disabled={item.yaEnSedeActual}
+                            onClick={() => {
+                              setProductoExistenteSeleccionado(item);
+                              setNuevoProdVentaNombre(item.nombre);
+                              setNuevoProdVentaPrecio(item.precio);
+                              setNuevoProdVentaCategoria(item.categoria);
+                              setUsarNuevaCategoria(false);
+                              if (!nuevoProdInventarioEditadoManual) {
+                                setNuevoProdNombreInventario(item.nombre);
+                              }
+                            }}
+                            className={`w-full text-left px-2.5 py-2 rounded-lg border flex justify-between items-center gap-2 transition-all ${
+                              item.yaEnSedeActual
+                                ? 'bg-[#0b2b48]/40 border-[#0066b3]/30 text-sky-400/50 cursor-not-allowed'
+                                : seleccionado
+                                ? 'bg-emerald-700/80 border-emerald-300 text-white font-black shadow cursor-pointer'
+                                : 'bg-[#0b2b48] hover:bg-[#003d6d] border-[#0066b3] text-white cursor-pointer'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <span className="block truncate text-xs font-bold">{item.nombre}</span>
+                              <span className="text-[9px] uppercase text-sky-300">
+                                {item.categoria}
+                                {item.empaque_id !== null ? ` • 📦 Empaque #${item.empaque_id}` : ''}
+                              </span>
+                            </div>
+                            <div className="shrink-0 text-right">
+                              {item.yaEnSedeActual ? (
+                                <span className="text-[9px] bg-sky-950 text-sky-300 px-1.5 py-0.5 rounded font-bold">
+                                  ✓ Ya en sede
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-emerald-300 font-black">
+                                  ${Number(item.precio).toLocaleString()}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {productoExistenteSeleccionado && (
+                    <div className="bg-emerald-950/70 border border-emerald-500/50 rounded-lg p-2 text-[10px] text-emerald-200 space-y-0.5">
+                      <span className="font-black uppercase block text-emerald-300">
+                        🔗 Características conservadas:
+                      </span>
+                      <span>
+                        • Categoría: <b>{productoExistenteSeleccionado.categoria}</b> | Precio: <b>${Number(productoExistenteSeleccionado.precio).toLocaleString()}</b>
+                      </span>
+                      {productoExistenteSeleccionado.empaque_id !== null && (
+                        <span className="block">
+                          • Empaque vinculado: <b>#{productoExistenteSeleccionado.empaque_id}</b>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div>
+                  <label className="text-[11px] text-sky-200 font-bold block mb-1">Nombre del Producto Nuevo *:</label>
+                  <input
+                    type="text"
+                    placeholder="Ej. Malteada de Fresa"
+                    value={nuevoProdVentaNombre}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNuevoProdVentaNombre(val);
+                      if (!nuevoProdInventarioEditadoManual) {
+                        setNuevoProdNombreInventario(val);
+                      }
+                    }}
+                    className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none"
+                  />
+                </div>
+              )}
+
               <div>
                 <label className="text-[11px] text-sky-200 font-bold block mb-1">Precio ($) *:</label>
                 <input
@@ -2613,27 +2967,55 @@ export default function AdminPage() {
                   className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none font-bold text-emerald-300"
                 />
               </div>
+
               <div>
                 <label className="text-[11px] text-sky-200 font-bold block mb-1">Categoría *:</label>
-                <select
-                  value={nuevoProdVentaCategoria || categoriasDisponibles[0] || 'Insumo'}
-                  onChange={(e) => {
-                    const cat = e.target.value;
-                    setNuevoProdVentaCategoria(cat);
-                    if (cat.toLowerCase().includes('paleta')) {
-                      setNuevoProdTipoInventario('paleta');
-                    } else {
-                      setNuevoProdTipoInventario('empaque');
-                    }
-                  }}
-                  className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none font-bold"
-                >
-                  {categoriasDisponibles.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
+                {!usarNuevaCategoria ? (
+                  <select
+                    value={nuevoProdVentaCategoria || categoriasDisponibles[0] || 'bebidas'}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__NUEVA__') {
+                        setUsarNuevaCategoria(true);
+                        setNuevaCategoriaTexto('');
+                      } else {
+                        setNuevoProdVentaCategoria(val);
+                        if (val.toLowerCase().includes('paleta')) {
+                          setNuevoProdTipoInventario('paleta');
+                        } else {
+                          setNuevoProdTipoInventario('empaque');
+                        }
+                      }
+                    }}
+                    className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none font-bold"
+                  >
+                    {categoriasDisponibles.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                    {modoCreacionProducto === 'nuevo' && (
+                      <option value="__NUEVA__">+ Nueva categoría...</option>
+                    )}
+                  </select>
+                ) : (
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="Ej. granizados"
+                      value={nuevaCategoriaTexto}
+                      onChange={(e) => setNuevaCategoriaTexto(e.target.value)}
+                      className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setUsarNuevaCategoria(false)}
+                      className="bg-[#031d35] border border-[#0066b3] px-2.5 rounded-xl text-sky-300 font-bold cursor-pointer"
+                    >
+                      Lista
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* PREGUNTA INVENTARIO DIARIO */}
@@ -2734,6 +3116,7 @@ export default function AdminPage() {
                 )}
               </div>
             </div>
+
             <div className="flex gap-2 pt-2">
               <button
                 onClick={() => setMostrarModalNuevoProdVenta(false)}
