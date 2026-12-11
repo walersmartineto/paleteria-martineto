@@ -112,6 +112,15 @@ export default function PosPage() {
   const [tipoDestinoTransferencia, setTipoDestinoTransferencia] = useState<'mesa' | 'pasillo'>('mesa');
   const [destinoSeleccionadoId, setDestinoSeleccionadoId] = useState<number | null>(null);
 
+  // Modal Advertencia al Liberar Mesa o Pasillo
+  const [modalLiberarInfo, setModalLiberarInfo] = useState<{
+    tipo: 'mesa' | 'pasillo';
+    id: number;
+    nombre: string;
+    saldoPendiente: number;
+    cantidadProductos: number;
+  } | null>(null);
+
   const [mostrarModalResumenCaja, setMostrarModalResumenCaja] = useState(false);
   const [mostrarModalFacturasPagas, setMostrarModalFacturasPagas] = useState(false);
   const [cargandoResumenVentas, setCargandoResumenVentas] = useState(false);
@@ -562,26 +571,60 @@ export default function PosPage() {
   }
 
   function liberarMesaLimpia(idMesa: number) {
-    if (!confirm('¿Deseas liberar esta mesa? Se limpiarán los consumos actuales y los saldos de la mesa.')) return;
-    setCarritosPorMesa((prev) => ({ ...prev, [idMesa]: [] }));
-    setPagadoPorMesa((prev) => ({ ...prev, [idMesa]: 0 }));
+    const itemsMesa = carritosPorMesa[idMesa] || [];
+    const totalMesa = itemsMesa.reduce((acc, i) => acc + i.precio * i.cantidad, 0);
+    const abonadoMesa = pagadoPorMesa[idMesa] || 0;
+    const saldoMesa = Math.max(0, totalMesa - abonadoMesa);
+    const nombreMesa = mesasBD.find((m) => m.id === idMesa)?.nombre || `MESA ${idMesa}`;
+
+    setModalLiberarInfo({
+      tipo: 'mesa',
+      id: idMesa,
+      nombre: nombreMesa,
+      saldoPendiente: saldoMesa,
+      cantidadProductos: itemsMesa.reduce((acc, i) => acc + i.cantidad, 0),
+    });
   }
 
   function liberarPasillo(idPasillo: number) {
-    if (!confirm('¿Deseas liberar este pasillo? Se eliminará del listado activo.')) return;
-    setPasillosBD((prev) => prev.filter((p) => p.id !== idPasillo));
-    setCarritosPorPasillo((prev) => {
-      const copia = { ...prev };
-      delete copia[idPasillo];
-      return copia;
+    const itemsPasillo = carritosPorPasillo[idPasillo] || [];
+    const totalPas = itemsPasillo.reduce((acc, i) => acc + i.precio * i.cantidad, 0);
+    const abonadoPas = pagadoPorPasillo[idPasillo] || 0;
+    const saldoPas = Math.max(0, totalPas - abonadoPas);
+    const nombrePasillo = pasillosBD.find((p) => p.id === idPasillo)?.nombre || 'PASILLO';
+
+    setModalLiberarInfo({
+      tipo: 'pasillo',
+      id: idPasillo,
+      nombre: nombrePasillo,
+      saldoPendiente: saldoPas,
+      cantidadProductos: itemsPasillo.reduce((acc, i) => acc + i.cantidad, 0),
     });
-    setPagadoPorPasillo((prev) => {
-      const copia = { ...prev };
-      delete copia[idPasillo];
-      return copia;
-    });
-    setPasilloSeleccionadoId(null);
-    setTipoCanalSeleccionado('mesa');
+  }
+
+  function confirmarLiberarCanal() {
+    if (!modalLiberarInfo) return;
+
+    if (modalLiberarInfo.tipo === 'mesa') {
+      setCarritosPorMesa((prev) => ({ ...prev, [modalLiberarInfo.id]: [] }));
+      setPagadoPorMesa((prev) => ({ ...prev, [modalLiberarInfo.id]: 0 }));
+    } else {
+      setPasillosBD((prev) => prev.filter((p) => p.id !== modalLiberarInfo.id));
+      setCarritosPorPasillo((prev) => {
+        const copia = { ...prev };
+        delete copia[modalLiberarInfo.id];
+        return copia;
+      });
+      setPagadoPorPasillo((prev) => {
+        const copia = { ...prev };
+        delete copia[modalLiberarInfo.id];
+        return copia;
+      });
+      setPasilloSeleccionadoId(null);
+      setTipoCanalSeleccionado('mesa');
+    }
+
+    setModalLiberarInfo(null);
   }
 
   // FUNCIONALIDAD DE TRANSFERENCIA DE MESAS Y PASILLOS
@@ -4334,6 +4377,81 @@ export default function PosPage() {
                 className="w-1/2 bg-emerald-600 hover:bg-emerald-500 text-white font-black py-2.5 rounded-xl text-xs uppercase shadow cursor-pointer disabled:opacity-50"
               >
                 {guardandoProducto ? 'CREANDO...' : 'CREAR PRODUCTO'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ADVERTENCIA AL LIBERAR MESA O PASILLO */}
+      {modalLiberarInfo && (
+        <div className="fixed inset-0 bg-black/85 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-md rounded-2xl p-5 space-y-4 shadow-2xl border-2 ${
+              modalLiberarInfo.saldoPendiente > 0
+                ? 'bg-[#2a0a12] border-rose-500'
+                : 'bg-[#0b2b48] border-[#0066b3]'
+            }`}
+          >
+            <div className="flex justify-between items-center border-b border-white/15 pb-2">
+              <h3
+                className={`text-sm font-black flex items-center gap-2 uppercase ${
+                  modalLiberarInfo.saldoPendiente > 0 ? 'text-rose-300' : 'text-white'
+                }`}
+              >
+                {modalLiberarInfo.saldoPendiente > 0
+                  ? `⚠️ ¡ADVERTENCIA! ${modalLiberarInfo.nombre} SIN PAGAR`
+                  : `🚪 LIBERAR ${modalLiberarInfo.nombre}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setModalLiberarInfo(null)}
+                className="text-sky-300 hover:text-white font-black text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {modalLiberarInfo.saldoPendiente > 0 ? (
+              <div className="bg-amber-950/80 border-2 border-amber-400 p-3.5 rounded-xl space-y-2 text-xs">
+                <p className="font-black text-amber-300 text-sm uppercase">
+                  🚨 Tienes {modalLiberarInfo.cantidadProductos} producto(s) sin pagar por{' '}
+                  {formatearMoneda(modalLiberarInfo.saldoPendiente)}
+                </p>
+                <p className="text-white font-bold leading-relaxed">
+                  Si aceptas liberar esta {modalLiberarInfo.tipo === 'mesa' ? 'mesa' : 'pasillo'} ahora,{' '}
+                  <span className="text-rose-300 underline font-black">
+                    PERDERÁS todos los productos que están sin pagar
+                  </span>{' '}
+                  y NO quedarán registrados en las ventas ni en la caja.
+                </p>
+              </div>
+            ) : (
+              <div className="bg-[#051829] border border-emerald-500/50 p-3.5 rounded-xl text-xs text-emerald-300 font-bold">
+                ✓ Todos los consumos de {modalLiberarInfo.nombre} ya están pagados ($ 0 pendientes). ¿Deseas dejarla libre?
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setModalLiberarInfo(null)}
+                className="w-1/2 bg-[#051829] border border-sky-400 hover:bg-[#08223a] text-white font-black py-3 rounded-xl text-xs uppercase cursor-pointer"
+              >
+                NO, CANCELAR
+              </button>
+              <button
+                type="button"
+                onClick={confirmarLiberarCanal}
+                className={`w-1/2 font-black py-3 rounded-xl text-xs uppercase shadow cursor-pointer text-white ${
+                  modalLiberarInfo.saldoPendiente > 0
+                    ? 'bg-rose-600 hover:bg-rose-500'
+                    : 'bg-emerald-600 hover:bg-emerald-500'
+                }`}
+              >
+                {modalLiberarInfo.saldoPendiente > 0
+                  ? 'SÍ, LIBERAR Y PERDER'
+                  : 'SÍ, LIBERAR'}
               </button>
             </div>
           </div>

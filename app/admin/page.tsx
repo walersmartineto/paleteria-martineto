@@ -34,11 +34,10 @@ const obtenerHoraLocalStr = (fechaRaw: any): string => {
 
   const str = String(fechaRaw).trim();
 
-  // Si el string contiene fecha y hora (ej: "2026-11-10 10:39:27-0")
   if (str.includes(' ') || str.includes('T')) {
     const separador = str.includes('T') ? 'T' : ' ';
     const parteHora = str.split(separador)[1];
-    
+
     if (parteHora) {
       const partes = parteHora.split(':');
       let h = parseInt(partes[0], 10);
@@ -71,11 +70,24 @@ const parsearJsonSeguro = (val: any): any => {
   return null;
 };
 
+// EXCLUIR SEDES INACTIVAS Y REGISTROS GLOBALES / ADMINISTRATIVOS / PLANTA / BODEGA
+const esSedeOperativa = (sede: any): boolean => {
+  if (sede?.activo === false) return false;
+  const n = String(sede?.nombre || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (!n) return false;
+  if (n.includes('global') || n.includes('administracion')) return false;
+  if (n.includes('planta') || n.includes('produccion') || n.includes('bodega')) return false;
+  return true;
+};
+
 export default function AdminPage() {
   const router = useRouter();
   const { sedeData } = useSede();
 
-  // FECHA HOY AJUSTADA A ZONA LOCAL COLOMBIA
   const fechaHoy = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Bogota' });
 
   const [fechaInicio, setFechaInicio] = useState<string>(fechaHoy);
@@ -84,7 +96,7 @@ export default function AdminPage() {
   // ACORDEONES PRINCIPALES Y SUB-ACORDEONES
   const [acordeonAperturaAbierto, setAcordeonAperturaAbierto] = useState<boolean>(false);
   const [moduloAbierto, setModuloAbierto] = useState<string | null>(null);
-  
+
   // SUBPESTAÑAS
   const [subPestanaLogistica, setSubPestanaLogistica] = useState<'por_sede' | 'por_proveedor' | 'entregados'>('por_sede');
   const [subPestanaCierres, setSubPestanaCierres] = useState<'caja' | 'descuadres' | 'gastos'>('caja');
@@ -118,21 +130,54 @@ export default function AdminPage() {
   const [cargando, setCargando] = useState<boolean>(true);
 
   // ESTADOS MÓDULO 10: GESTIÓN DEL SISTEMA
-  const [subPestanaGestion, setSubPestanaGestion] = useState<'productos_venta' | 'usuarios'>('productos_venta');
+  const [subPestanaGestion, setSubPestanaGestion] = useState<'productos_venta' | 'usuarios' | 'sedes'>('productos_venta');
   const [sedeSeleccionadaId, setSedeSeleccionadaId] = useState<number | null>(null);
   const [listaProductosVenta, setListaProductosVenta] = useState<any[]>([]);
+  const [categoriasTablaProducto, setCategoriasTablaProducto] = useState<string[]>([]);
   const [listaUsuariosGestion, setListaUsuariosGestion] = useState<any[]>([]);
   const [cargandoModulo10, setCargandoModulo10] = useState<boolean>(false);
-  const [preciosEditados, setPreciosEditados] = useState<{ [id: number]: number }>({});
+  const [preciosEditados, setPreciosEditados] = useState<{ [id: number]: string }>({});
   const [pinesEditados, setPinesEditados] = useState<{ [id: number]: string }>({});
   const [mostrarModalNuevoUsuario, setMostrarModalNuevoUsuario] = useState<boolean>(false);
   const [nuevoUsuarioNombre, setNuevoUsuarioNombre] = useState<string>('');
   const [nuevoUsuarioCodigo, setNuevoUsuarioCodigo] = useState<string>('');
   const [nuevoUsuarioRol, setNuevoUsuarioRol] = useState<string>('operador');
+
+  // ESTADOS CREAR PRODUCTO
   const [mostrarModalNuevoProdVenta, setMostrarModalNuevoProdVenta] = useState<boolean>(false);
   const [nuevoProdVentaNombre, setNuevoProdVentaNombre] = useState<string>('');
   const [nuevoProdVentaPrecio, setNuevoProdVentaPrecio] = useState<number | ''>('');
   const [nuevoProdVentaCategoria, setNuevoProdVentaCategoria] = useState<string>('');
+  const [nuevoProdCuentaInventario, setNuevoProdCuentaInventario] = useState<boolean>(false);
+  const [nuevoProdTipoInventario, setNuevoProdTipoInventario] = useState<'empaque' | 'paleta'>('empaque');
+  const [nuevoProdNombreInventario, setNuevoProdNombreInventario] = useState<string>('');
+  const [nuevoProdInventarioEditadoManual, setNuevoProdInventarioEditadoManual] = useState<boolean>(false);
+  const [nuevoProdStockInicial, setNuevoProdStockInicial] = useState<string>('0');
+  const [guardandoNuevoProd, setGuardandoNuevoProd] = useState<boolean>(false);
+
+  // ESTADOS SEDES
+  const [listaSedesCompleta, setListaSedesCompleta] = useState<any[]>([]);
+  const [mostrarModalNuevaSede, setMostrarModalNuevaSede] = useState<boolean>(false);
+  const [nuevaSedeNombre, setNuevaSedeNombre] = useState<string>('');
+  const [guardandoNuevaSede, setGuardandoNuevaSede] = useState<boolean>(false);
+
+  // CATEGORÍAS EXCLUSIVAMENTE DE LA TABLA PRODUCTO (COLUMNA CATEGORIA)
+  const categoriasDisponibles = (() => {
+    if (categoriasTablaProducto.length > 0) return categoriasTablaProducto;
+    const mapaCats = new Map<string, string>();
+    productosBD.forEach((item: any) => {
+      const catRaw = String(item?.categoria || '').trim();
+      if (!catRaw) return;
+      const clave = catRaw.toLowerCase();
+      if (!mapaCats.has(clave)) {
+        mapaCats.set(clave, catRaw);
+      }
+    });
+    const ordenadas = Array.from(mapaCats.values()).sort((a, b) =>
+      a.localeCompare(b, 'es', { sensitivity: 'base' })
+    );
+    return ordenadas.length > 0 ? ordenadas : ['Insumo', 'Paleta'];
+  })();
 
   useEffect(() => {
     cargarDatosAdmin();
@@ -152,20 +197,48 @@ export default function AdminPage() {
         if (sedeSeleccionadaId !== null) {
           query = query.eq('sede_id', sedeSeleccionadaId);
         }
-        const { data, error } = await query;
+        const [{ data, error }, { data: catsProductoData }] = await Promise.all([
+          query,
+          supabase.from('producto').select('categoria')
+        ]);
+
         if (error) {
           console.error('Error consultando productos_para_venta:', error.message);
           setListaProductosVenta([]);
         } else {
           setListaProductosVenta(data || []);
         }
-      } else {
+
+        if (catsProductoData) {
+          const mapaCats = new Map<string, string>();
+          catsProductoData.forEach((item: any) => {
+            const catRaw = String(item?.categoria || '').trim();
+            if (!catRaw) return;
+            const clave = catRaw.toLowerCase();
+            if (!mapaCats.has(clave)) {
+              mapaCats.set(clave, catRaw);
+            }
+          });
+          const ordenadas = Array.from(mapaCats.values()).sort((a, b) =>
+            a.localeCompare(b, 'es', { sensitivity: 'base' })
+          );
+          setCategoriasTablaProducto(ordenadas);
+        }
+      } else if (subPestanaGestion === 'usuarios') {
         const { data, error } = await supabase.from('usuario').select('*');
         if (error) {
           console.error('Error consultando usuario:', error.message);
           setListaUsuariosGestion([]);
         } else {
           setListaUsuariosGestion(data || []);
+        }
+      } else if (subPestanaGestion === 'sedes') {
+        const { data, error } = await supabase.from('sede').select('*').order('id', { ascending: true });
+        if (error) {
+          console.error('Error consultando sede:', error.message);
+          setListaSedesCompleta([]);
+        } else {
+          setListaSedesCompleta(data || []);
         }
       }
     } catch (err) {
@@ -179,13 +252,11 @@ export default function AdminPage() {
   async function cargarDatosAdmin() {
     setCargando(true);
     try {
-      const { data: sedesData } = await supabase.from('sede').select('id, nombre');
+      const { data: sedesData } = await supabase.from('sede').select('*').order('id', { ascending: true });
       let sedesReales: any[] = [];
       if (sedesData) {
-        sedesReales = sedesData.filter((s) => {
-          const n = String(s.nombre || '').toLowerCase();
-          return n.includes('viva') || n.includes('centro') || n.includes('martineto') || n.includes('ositos');
-        });
+        setListaSedesCompleta(sedesData);
+        sedesReales = sedesData.filter(esSedeOperativa);
 
         setSedesBD(sedesReales);
         const mapa: { [id: number]: string } = {};
@@ -232,7 +303,6 @@ export default function AdminPage() {
           apertura: row.monto_apertura ?? row.base_inicial ?? 0
         }));
 
-      // CARGA DE TABLA GASTO
       const { data: gastoDataRaw } = await supabase.from('gasto').select('*');
       const gastosFiltrados = (gastoDataRaw || []).filter(row => {
         const fechaRef = row.fecha || row.fecha_registro || row.created_at;
@@ -262,10 +332,10 @@ export default function AdminPage() {
         return fRow >= fechaHace30DiasStr;
       });
 
-      const acumulado: { [usuarioId: number]: { 
-        nombre: string; 
-        horasDia: number; 
-        horasNoche: number; 
+      const acumulado: { [usuarioId: number]: {
+        nombre: string;
+        horasDia: number;
+        horasNoche: number;
         totalPagado: number;
         turnosCount: number;
       }} = {};
@@ -325,13 +395,11 @@ export default function AdminPage() {
   const getNombreSede = (id: number) => mapaSedes[id] || `Sede ${id}`;
   const getNombreUsuario = (id: number) => usuariosBD[id] || `Empleado #${id}`;
 
-  // CONTROL DE APERTURAS: FILTRADO ESTRICTO POR LA FECHA DE INICIO SELECCIONADA
   const controlAperturaSedes = (() => {
     return sedesBD.map(s => {
       const idSede = s.id;
       const nombreSede = getNombreSede(idSede);
 
-      // 1. Filtrar registros de caja por sede Y estrictamente por la fechaInicio seleccionada
       const registrosCajaSede = registrosCaja
         .filter(c => {
           if (Number(c.sede_id) !== idSede) return false;
@@ -340,7 +408,6 @@ export default function AdminPage() {
         })
         .sort((a, b) => (b.id || 0) - (a.id || 0));
 
-      // 2. Filtrar inventario diario por sede Y estrictamente por la fechaInicio seleccionada
       const regInvApertura = inventarioMovsDia
         .filter(m => {
           if (Number(m.sede_id) !== idSede) return false;
@@ -352,18 +419,15 @@ export default function AdminPage() {
 
       const regCajaActual = registrosCajaSede[0];
 
-      // 3. Evaluar si se abrió caja en el día seleccionado
-      const estaAbierta = regCajaActual 
-        ? (regCajaActual.estado === 'abierta' || regCajaActual.tipo === 'apertura') 
+      const estaAbierta = regCajaActual
+        ? (regCajaActual.estado === 'abierta' || regCajaActual.tipo === 'apertura')
         : false;
 
       const estadoCaja = estaAbierta ? '🟢 Abierta' : '🔒 Cerrada';
-
-      // 4. Si NO hay registro de apertura en fechaInicio, hora es --:-- y contadores quedan pendientes/vacíos
       const horaApertura = regCajaActual?.fecha ? obtenerHoraLocalStr(regCajaActual.fecha) : '--:--';
 
-      const paletasContadas = (estaAbierta || regInvApertura) && regInvApertura?.total_paletas !== undefined && regInvApertura?.total_paletas !== null 
-        ? `✅ ${regInvApertura.total_paletas} unids` 
+      const paletasContadas = (estaAbierta || regInvApertura) && regInvApertura?.total_paletas !== undefined && regInvApertura?.total_paletas !== null
+        ? `✅ ${regInvApertura.total_paletas} unids`
         : '⚠️ Pendiente';
 
       const tieneEmpaques = regInvApertura?.detalle_empaques && Object.keys(regInvApertura.detalle_empaques).length > 0;
@@ -387,7 +451,6 @@ export default function AdminPage() {
   const fechaInicioMenosUno = restarUnDia(fechaInicio);
   const fechaFinMenosUno = restarUnDia(fechaFin);
 
-  // PEDIDOS PENDIENTES DE COMPRA (FECHA SELECCIONADA MENOS 1 DÍA PARA POR SEDE Y PROVEEDOR)
   const pedidosPendientesCompra = pedidosRaw.filter(row => {
     if (String(row.estado || '').trim().toLowerCase() !== 'pendiente') return false;
     if (!row.fecha) return false;
@@ -395,7 +458,6 @@ export default function AdminPage() {
     return fRow >= fechaInicioMenosUno && fRow <= fechaFinMenosUno;
   });
 
-  // PRODUCTOS ENTREGADOS POR SEDE (TOMA LA FECHA SELECCIONADA MENOS 1 DÍA Y ESTADO ENTREGADO)
   const resumenEntregadosPorSede = (() => {
     const mapa: { [nombreSede: string]: { [prod: string]: number } } = {};
 
@@ -509,14 +571,14 @@ export default function AdminPage() {
       const nombreSede = getNombreSede(p.sede_id);
 
       if (!mapa[nombreSede]) mapa[nombreSede] = {};
-      const jsonItems = { 
-        ...(p.pedidos_paletas || {}), 
-        ...(p.pedidos_richi || {}), 
-        ...(p.pedidos_produccion || {}), 
-        ...(p.pedidos_insumos || {}), 
-        ...(p.pedidos_aseo || {}) 
+      const jsonItems = {
+        ...(p.pedidos_paletas || {}),
+        ...(p.pedidos_richi || {}),
+        ...(p.pedidos_produccion || {}),
+        ...(p.pedidos_insumos || {}),
+        ...(p.pedidos_aseo || {})
       };
-      
+
       Object.entries(jsonItems).forEach(([k, v]) => {
         const cant = Number(v) || 0;
         if (cant > 0) {
@@ -667,10 +729,10 @@ export default function AdminPage() {
       mapa[nombreSede].rappi += rappiVal;
       mapa[nombreSede].descuentos += descuentoVal;
       mapa[nombreSede].diferenciaTablaCaja += difCaja;
-      
+
       if (row.motivo_gasto) mapa[nombreSede].motivosGastos.push(row.motivo_gasto);
       if (row.motivo_descuadre) mapa[nombreSede].motivoDescuadre.push(row.motivo_descuadre);
-      
+
       if (row.efectivo_fisico !== undefined && row.efectivo_fisico !== null) {
         mapa[nombreSede].efectivoFisicoContado = Number(row.efectivo_fisico);
       } else if (row.efectivo_cierre !== undefined && row.efectivo_cierre !== null) {
@@ -785,12 +847,12 @@ export default function AdminPage() {
   const rappiYDescuentosData = (() => {
     let totalRappiGlobal = 0;
     let totalDescuentosGlobal = 0;
-    const porSede: { 
-      [nombreSede: string]: { 
-        totalRappi: number; 
-        totalDescuentos: number; 
-        registros: any[] 
-      } 
+    const porSede: {
+      [nombreSede: string]: {
+        totalRappi: number;
+        totalDescuentos: number;
+        registros: any[]
+      }
     } = {};
 
     registrosCaja.forEach(row => {
@@ -817,12 +879,12 @@ export default function AdminPage() {
   })();
 
   const auditoriaDescuadres = (() => {
-    const mapaSedDescuadres: { 
-      [sedeName: string]: { 
-        sedeId: number; 
+    const mapaSedDescuadres: {
+      [sedeName: string]: {
+        sedeId: number;
         diferencias: { producto: string; dif: number }[];
         totalDiferencia: number;
-      } 
+      }
     } = {};
 
     sedesBD.forEach(s => {
@@ -860,10 +922,10 @@ export default function AdminPage() {
   })();
 
   const inventarioStockGeneralPorSede = (() => {
-    const mapa: { 
-      [sedeName: string]: { 
-        detalleEmpaques: { [k: string]: number }; 
-      } 
+    const mapa: {
+      [sedeName: string]: {
+        detalleEmpaques: { [k: string]: number };
+      }
     } = {};
 
     sedesBD.forEach(s => {
@@ -872,7 +934,7 @@ export default function AdminPage() {
 
       const detalleEmpaques: { [k: string]: number } = {};
       const registrosSedeEmpaques = inventarioEmpaquesSedesBD.filter(item => Number(item.sede_id) === idSede);
-      
+
       registrosSedeEmpaques.forEach(item => {
         const nombreItem = String(item.nombre || item.producto || '').trim();
         const stockVal = Number(item.stok ?? item.stock ?? 0);
@@ -914,13 +976,13 @@ export default function AdminPage() {
     const totalProductos: { [prod: string]: number } = {};
     const totalCategorias: { [cat: string]: number } = {};
     const ventasPorFechaGlobal: { [fecha: string]: number } = {};
-    
-    const analiticaPorSede: { 
+
+    const analiticaPorSede: {
       [nombreSede: string]: {
         totalUnidades: number;
         productos: { [p: string]: number };
         categorias: { [c: string]: number };
-      } 
+      }
     } = {};
 
     let totalUnidades30Dias = 0;
@@ -936,7 +998,7 @@ export default function AdminPage() {
       if (!analiticaPorSede[nombreSede]) {
         analiticaPorSede[nombreSede] = { totalUnidades: 0, productos: {}, categorias: {} };
       }
-      
+
       let totalFila = 0;
       Object.entries(prods).forEach(([prodName, cant]) => {
         const c = Number(cant) || 0;
@@ -947,7 +1009,7 @@ export default function AdminPage() {
 
           const prodEnBD = productosBD.find(p => String(p.nombre).trim().toLowerCase() === String(prodName).trim().toLowerCase());
           const cat = prodEnBD?.categoria && prodEnBD.categoria.trim() !== '' ? prodEnBD.categoria : 'General';
-          
+
           totalCategorias[cat] = (totalCategorias[cat] || 0) + c;
 
           analiticaPorSede[nombreSede].totalUnidades += c;
@@ -981,8 +1043,8 @@ export default function AdminPage() {
       const catsOrdenadas = Object.entries(sData.categorias).sort((a, b) => b[1] - a[1]);
       const catLider = catsOrdenadas.length > 0 ? catsOrdenadas[0] : ['N/A', 0];
 
-      const porcentajeParticipacion = totalUnidades30Dias > 0 
-        ? Math.round((sData.totalUnidades / totalUnidades30Dias) * 100) 
+      const porcentajeParticipacion = totalUnidades30Dias > 0
+        ? Math.round((sData.totalUnidades / totalUnidades30Dias) * 100)
         : 0;
 
       return {
@@ -1027,8 +1089,10 @@ export default function AdminPage() {
   }
 
   async function guardarPrecioProducto(id: number) {
-    const nuevoPrecio = preciosEditados[id];
-    if (nuevoPrecio === undefined || isNaN(nuevoPrecio)) return;
+    const valRaw = preciosEditados[id];
+    if (valRaw === undefined || valRaw.trim() === '') return;
+    const nuevoPrecio = Number(valRaw);
+    if (isNaN(nuevoPrecio)) return;
     try {
       const { error } = await supabase
         .from('productos_para_venta')
@@ -1097,6 +1161,31 @@ export default function AdminPage() {
     }
   }
 
+  async function toggleEstadoSede(id: number, activaActual: boolean) {
+    const nuevoEstado = !activaActual;
+    try {
+      const { error } = await supabase
+        .from('sede')
+        .update({ activo: nuevoEstado })
+        .eq('id', id);
+
+      if (error) {
+        alert(`⚠️ No se pudo cambiar el estado de la sede: ${error.message}`);
+        return;
+      }
+
+      if (!nuevoEstado && sedeSeleccionadaId === id) {
+        const restantes = sedesBD.filter((s) => Number(s.id) !== Number(id));
+        setSedeSeleccionadaId(restantes.length > 0 ? restantes[0].id : null);
+      }
+
+      await cargarDatosAdmin();
+      await cargarGestionSistema();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
   async function crearUsuarioBD() {
     if (!nuevoUsuarioNombre.trim() || !nuevoUsuarioCodigo.trim()) {
       alert('⚠️ Diligencie el nombre y código PIN.');
@@ -1130,28 +1219,157 @@ export default function AdminPage() {
       alert('⚠️ Ingrese el nombre y precio del producto.');
       return;
     }
+
+    const nombreItemInventario = (nuevoProdNombreInventario.trim() || nuevoProdVentaNombre.trim());
+    if (nuevoProdCuentaInventario && !nombreItemInventario) {
+      alert('⚠️ Ingrese el nombre del ítem para el inventario diario.');
+      return;
+    }
+
+    setGuardandoNuevoProd(true);
+    const categoriaElegida = nuevoProdVentaCategoria.trim() || categoriasDisponibles[0] || 'Insumo';
+
     try {
+      // 1. Insertar producto para venta en la sede
       const { error } = await supabase.from('productos_para_venta').insert([{
         nombre: nuevoProdVentaNombre.trim(),
         precio: Number(nuevoProdVentaPrecio),
-        categoria: nuevoProdVentaCategoria.trim() || 'General',
+        categoria: categoriaElegida,
         sede_id: sedeSeleccionadaId,
         activo: true
       }]);
 
       if (error) {
-        alert('⚠️ No se pudo registrar el producto');
+        alert(`⚠️ No se pudo registrar el producto: ${error.message}`);
         return;
       }
 
-      alert('✅ Producto registrado correctamente');
+      // 2. Si se cuenta todos los días, registrar en inventario_empaques_sedes
+      let mensajeInventario = '';
+      if (nuevoProdCuentaInventario && sedeSeleccionadaId !== null) {
+        const yaExisteEnInventario = inventarioEmpaquesSedesBD.some(
+          (item) =>
+            Number(item.sede_id) === Number(sedeSeleccionadaId) &&
+            String(item.nombre || '').trim().toLowerCase() === nombreItemInventario.toLowerCase()
+        );
+
+        if (yaExisteEnInventario) {
+          mensajeInventario = `\nℹ️ "${nombreItemInventario}" ya existía en el inventario diario de esta sede.`;
+        } else {
+          const payloadInventario = {
+            sede_id: sedeSeleccionadaId,
+            tipo: nuevoProdTipoInventario,
+            nombre: nombreItemInventario,
+            stock: Number(nuevoProdStockInicial || 0),
+            diferencia: 0,
+            fecha_actualizacion: new Date().toISOString(),
+            vendidas: 0
+          };
+
+          let { error: errorInv } = await supabase
+            .from('inventario_empaques_sedes')
+            .insert([payloadInventario]);
+
+          // Fallback por si la secuencia de ID en Supabase está desfasada
+          if (
+            errorInv &&
+            (errorInv.message.includes('id') || errorInv.message.includes('duplicate key'))
+          ) {
+            const maxId = inventarioEmpaquesSedesBD.reduce(
+              (max, row) => Math.max(max, Number(row.id) || 0),
+              0
+            );
+            const retryInv = await supabase
+              .from('inventario_empaques_sedes')
+              .insert([{ ...payloadInventario, id: maxId + 1 }]);
+            errorInv = retryInv.error;
+          }
+
+          if (errorInv) {
+            console.error('Error registrando en inventario_empaques_sedes:', errorInv);
+            mensajeInventario = `\n⚠️ Producto creado, pero hubo un error agregándolo al inventario diario: ${errorInv.message}`;
+          } else {
+            mensajeInventario = `\n📦 Agregado al conteo diario como "${nombreItemInventario}" (${nuevoProdTipoInventario}).`;
+          }
+        }
+      }
+
+      alert(`✅ Producto registrado correctamente${mensajeInventario}`);
       setMostrarModalNuevoProdVenta(false);
       setNuevoProdVentaNombre('');
       setNuevoProdVentaPrecio('');
       setNuevoProdVentaCategoria('');
+      setNuevoProdCuentaInventario(false);
+      setNuevoProdTipoInventario('empaque');
+      setNuevoProdNombreInventario('');
+      setNuevoProdInventarioEditadoManual(false);
+      setNuevoProdStockInicial('0');
+
+      await cargarDatosAdmin();
       await cargarGestionSistema();
     } catch (e) {
       console.error(e);
+    } finally {
+      setGuardandoNuevoProd(false);
+    }
+  }
+
+  async function crearSedeBD() {
+    if (!nuevaSedeNombre.trim()) {
+      alert('⚠️ Ingrese el nombre de la sede.');
+      return;
+    }
+    setGuardandoNuevaSede(true);
+    try {
+      const nombreLimpio = nuevaSedeNombre.trim();
+      const codigoSlug =
+        nombreLimpio
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '') || `sede_${Date.now()}`;
+
+      const payloadBase = {
+        nombre: nombreLimpio,
+        codigo: codigoSlug,
+        descripcion: `Sede ${nombreLimpio}`,
+        activo: true
+      };
+
+      let { error } = await supabase.from('sede').insert([payloadBase]);
+
+      // Si la secuencia de ID está desfasada (ej. tras el ID 11), asigna max(id) + 1
+      if (
+        error &&
+        (error.message.includes('id') || error.message.includes('duplicate key'))
+      ) {
+        const maxId = listaSedesCompleta.reduce(
+          (max, s) => Math.max(max, Number(s.id) || 0),
+          0
+        );
+        const retry = await supabase
+          .from('sede')
+          .insert([{ ...payloadBase, id: maxId + 1 }]);
+        error = retry.error;
+      }
+
+      if (error) {
+        console.error('Error creando sede:', error);
+        alert(`⚠️ No se pudo crear la sede: ${error.message}`);
+        return;
+      }
+
+      alert('✅ Sede creada exitosamente');
+      setMostrarModalNuevaSede(false);
+      setNuevaSedeNombre('');
+      await cargarDatosAdmin();
+      await cargarGestionSistema();
+    } catch (e: any) {
+      console.error(e);
+      alert(`⚠️ Error inesperado: ${e?.message || 'Desconocido'}`);
+    } finally {
+      setGuardandoNuevaSede(false);
     }
   }
 
@@ -1161,7 +1379,7 @@ export default function AdminPage() {
 
   return (
     <main className="min-h-screen bg-[#004e8c] text-white p-3 font-sans max-w-md mx-auto space-y-4 pb-20">
-      
+
       {/* HEADER PRINCIPAL */}
       <header className="bg-[#0b2b48] border border-[#0066b3] p-4 rounded-2xl flex justify-between items-center shadow-lg">
         <div>
@@ -1169,14 +1387,14 @@ export default function AdminPage() {
           <p className="text-[10px] text-sky-200">Panel de Control General</p>
         </div>
         <div className="flex gap-2">
-          <button 
-            onClick={() => { cargarDatosAdmin(); router.refresh(); }} 
+          <button
+            onClick={() => { cargarDatosAdmin(); router.refresh(); }}
             className="bg-emerald-700 hover:bg-emerald-600 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-emerald-400 cursor-pointer flex items-center gap-1"
           >
             🔄 Actualizar
           </button>
-          <button 
-            onClick={() => { router.back(); setTimeout(() => router.refresh(), 100); }} 
+          <button
+            onClick={() => { router.back(); setTimeout(() => router.refresh(), 100); }}
             className="bg-[#031d35] hover:bg-[#003d6d] px-3 py-1.5 rounded-xl text-xs font-bold border border-[#0066b3] cursor-pointer"
           >
             Volver
@@ -1190,24 +1408,24 @@ export default function AdminPage() {
         <div className="grid grid-cols-2 gap-2">
           <div>
             <span className="text-[9px] text-sky-300 font-bold block mb-1">Desde (Inicio):</span>
-            <input 
-              type="date" 
-              value={fechaInicio} 
+            <input
+              type="date"
+              value={fechaInicio}
               onChange={(e) => {
                 const nuevaFecha = e.target.value;
                 setFechaInicio(nuevaFecha);
                 setFechaFin(nuevaFecha);
-              }} 
-              className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl text-xs outline-none" 
+              }}
+              className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl text-xs outline-none"
             />
           </div>
           <div>
             <span className="text-[9px] text-sky-300 font-bold block mb-1">Hasta (Final):</span>
-            <input 
-              type="date" 
-              value={fechaFin} 
-              onChange={(e) => setFechaFin(e.target.value)} 
-              className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl text-xs outline-none" 
+            <input
+              type="date"
+              value={fechaFin}
+              onChange={(e) => setFechaFin(e.target.value)}
+              className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl text-xs outline-none"
             />
           </div>
         </div>
@@ -1215,7 +1433,7 @@ export default function AdminPage() {
 
       {/* 2. CONTROL DE APERTURAS Y OPERARIOS */}
       <div className="bg-[#0b2b48] border border-amber-500/60 rounded-2xl overflow-hidden shadow-lg">
-        <button 
+        <button
           onClick={() => setAcordeonAperturaAbierto(prev => !prev)}
           className="w-full p-3 flex justify-between items-center text-xs font-black text-amber-300 uppercase bg-[#0b2b48] cursor-pointer"
         >
@@ -1264,7 +1482,7 @@ export default function AdminPage() {
 
           {/* MÓDULO 1: GESTIÓN LOGÍSTICA EN COMPRAS */}
           <div className="border border-[#0066b3] bg-[#0b2b48] rounded-2xl overflow-hidden shadow-lg">
-            <button 
+            <button
               onClick={() => toggleModulo('logistica')}
               className="w-full p-4 flex justify-between items-center text-xs font-black uppercase text-amber-300 bg-[#0b2b48] cursor-pointer"
             >
@@ -1278,22 +1496,22 @@ export default function AdminPage() {
 
             {moduloAbierto === 'logistica' && (
               <div className="p-3 space-y-3 border-t border-[#0066b3]/30 bg-[#031d35]/60">
-                
+
                 <div className="grid grid-cols-3 gap-1.5">
-                  <button 
-                    onClick={() => setSubPestanaLogistica('por_sede')} 
+                  <button
+                    onClick={() => setSubPestanaLogistica('por_sede')}
                     className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border transition-all cursor-pointer ${subPestanaLogistica === 'por_sede' ? 'bg-amber-600 border-amber-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}
                   >
                     📍 Por Sede
                   </button>
-                  <button 
-                    onClick={() => setSubPestanaLogistica('por_proveedor')} 
+                  <button
+                    onClick={() => setSubPestanaLogistica('por_proveedor')}
                     className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border transition-all cursor-pointer ${subPestanaLogistica === 'por_proveedor' ? 'bg-amber-600 border-amber-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}
                   >
                     🏪 Proveedor
                   </button>
-                  <button 
-                    onClick={() => setSubPestanaLogistica('entregados')} 
+                  <button
+                    onClick={() => setSubPestanaLogistica('entregados')}
                     className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border transition-all cursor-pointer ${subPestanaLogistica === 'entregados' ? 'bg-emerald-600 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-emerald-300'}`}
                   >
                     ✅ Entregados
@@ -1310,7 +1528,7 @@ export default function AdminPage() {
 
                         return (
                           <div key={nombreSede} className="border border-[#0066b3] bg-[#0b2b48] rounded-xl overflow-hidden shadow-sm">
-                            <button 
+                            <button
                               onClick={() => setSubAcordeonesSedesLogistica(prev => ({ ...prev, [nombreSede]: !estaAbierto }))}
                               className="w-full p-3 flex justify-between items-center text-xs font-black text-amber-300 uppercase bg-[#0b2b48] cursor-pointer border-b border-[#0066b3]/30"
                             >
@@ -1326,11 +1544,11 @@ export default function AdminPage() {
                               <div className="p-3 space-y-2 bg-[#031d35]/80">
                                 {(() => {
                                   const comprasPorLugar: { [lugar: string]: { [prod: string]: number } } = {};
-                                  
+
                                   Object.entries(productosSede).forEach(([nombreProd, cant]) => {
                                     const prodEnBD = productosBD.find(item => String(item.nombre).trim().toLowerCase() === String(nombreProd).trim().toLowerCase());
                                     const lugar = prodEnBD?.donde_comprar && prodEnBD.donde_comprar.trim() !== '' ? prodEnBD.donde_comprar : '⚠️ Dónde Comprar No Asignado';
-                                    
+
                                     if (!comprasPorLugar[lugar]) comprasPorLugar[lugar] = {};
                                     comprasPorLugar[lugar][nombreProd] = cant;
                                   });
@@ -1368,7 +1586,7 @@ export default function AdminPage() {
 
                         return (
                           <div key={proveedor} className="border border-amber-500/60 bg-[#0b2b48] rounded-xl overflow-hidden shadow-sm">
-                            <button 
+                            <button
                               onClick={() => setSubAcordeonesProvLogistica(prev => ({ ...prev, [proveedor]: !estaAbierto }))}
                               className="w-full p-3 flex justify-between items-center text-xs font-black text-amber-300 uppercase bg-[#0b2b48] cursor-pointer border-b border-amber-500/30"
                             >
@@ -1404,7 +1622,6 @@ export default function AdminPage() {
                   </div>
                 )}
 
-                {/* VISTA: PRODUCTOS ENTREGADOS POR SEDE (FECHA SELECCIONADA MENOS 1 DÍA) */}
                 {subPestanaLogistica === 'entregados' && (
                   <div className="space-y-3 pt-1">
                     {Object.entries(resumenEntregadosPorSede).map(([nombreSede, productosSede]) => {
@@ -1416,7 +1633,7 @@ export default function AdminPage() {
 
                       return (
                         <div key={nombreSede} className="border border-emerald-500/60 bg-[#0b2b48] rounded-xl overflow-hidden shadow-sm">
-                          <button 
+                          <button
                             onClick={() => setSubAcordeonesEntregadosLogistica(prev => ({ ...prev, [nombreSede]: !estaAbierto }))}
                             className="w-full p-3 flex justify-between items-center text-xs font-black text-emerald-300 uppercase bg-[#0b2b48] cursor-pointer border-b border-emerald-500/30"
                           >
@@ -1463,7 +1680,7 @@ export default function AdminPage() {
 
           {/* MÓDULO 2: DESCUADRES DE PRODUCTOS POR SEDE */}
           <div className="border border-[#0066b3] bg-[#0b2b48] rounded-2xl overflow-hidden shadow-lg">
-            <button 
+            <button
               onClick={() => toggleModulo('descuadres_productos')}
               className="w-full p-4 flex justify-between items-center text-xs font-black uppercase text-rose-300 bg-[#0b2b48] cursor-pointer"
             >
@@ -1485,7 +1702,7 @@ export default function AdminPage() {
 
                     return (
                       <div key={nombreSede} className="bg-[#0b2b48] border border-[#0066b3] rounded-xl overflow-hidden space-y-1">
-                        <button 
+                        <button
                           onClick={() => setSubAcordeonesDescuadres(prev => ({ ...prev, [nombreSede]: !estaAbierto }))}
                           className="w-full p-3 flex justify-between items-center text-xs font-black text-amber-300 uppercase bg-[#0b2b48] cursor-pointer border-b border-[#0066b3]/30"
                         >
@@ -1519,7 +1736,7 @@ export default function AdminPage() {
 
           {/* MÓDULO 3: CIERRE DE CAJA */}
           <div className="border border-[#0066b3] bg-[#0b2b48] rounded-2xl overflow-hidden shadow-lg">
-            <button 
+            <button
               onClick={() => toggleModulo('cierres')}
               className="w-full p-4 flex justify-between items-center text-xs font-black uppercase text-emerald-300 bg-[#0b2b48] cursor-pointer"
             >
@@ -1533,9 +1750,9 @@ export default function AdminPage() {
 
             {moduloAbierto === 'cierres' && (
               <div className="p-3 pt-0 space-y-3 border-t border-[#0066b3]/30 bg-[#031d35]/60">
-                
+
                 <div className="grid grid-cols-3 gap-1.5 pt-3">
-                  <button onClick={() => setSubPestanaCierres('caja')} className={`py-2 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaCierres === 'caja' ? 'bg-emerald-700 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>💵 Cierres</button>
+          <button onClick={() => setSubPestanaCierres('caja')} className={`py-2 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaCierres === 'caja' ? 'bg-emerald-700 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>💵 Cierres</button>
                   <button onClick={() => setSubPestanaCierres('descuadres')} className={`py-2 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaCierres === 'descuadres' ? 'bg-emerald-700 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>🔍 Descuadres</button>
                   <button onClick={() => setSubPestanaCierres('gastos')} className={`py-2 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaCierres === 'gastos' ? 'bg-emerald-700 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>📉 Gastos</button>
                 </div>
@@ -1626,7 +1843,6 @@ export default function AdminPage() {
                   </div>
                 )}
 
-                {/* SUBPESTAÑA DESCUADRES (OBTENIDOS DE LA COLUMNA diferencia DE LA TABLA CAJA) */}
                 {subPestanaCierres === 'descuadres' && (
                   <div className="space-y-3 pt-1">
                     {Object.keys(descuadresTablaCajaPorSede).length === 0 ? (
@@ -1689,7 +1905,6 @@ export default function AdminPage() {
                   </div>
                 )}
 
-                {/* SUBPESTAÑA GASTOS (OBTENIDOS DE LA TABLA GASTO) */}
                 {subPestanaCierres === 'gastos' && (
                   <div className="space-y-3 pt-1">
                     <div className="bg-[#0b2b48] border border-amber-500/50 p-3 rounded-xl flex justify-between items-center">
@@ -1752,7 +1967,7 @@ export default function AdminPage() {
 
           {/* MÓDULO 4: INVENTARIO DIARIO Y STOCK POR SEDE */}
           <div className="border border-[#0066b3] bg-[#0b2b48] rounded-2xl overflow-hidden shadow-lg">
-            <button 
+            <button
               onClick={() => toggleModulo('inventarios')}
               className="w-full p-4 flex justify-between items-center text-xs font-black uppercase text-sky-300 bg-[#0b2b48] cursor-pointer"
             >
@@ -1774,7 +1989,7 @@ export default function AdminPage() {
 
                     return (
                       <div key={nombreSede} className="bg-[#0b2b48] rounded-xl border border-[#0066b3] overflow-hidden space-y-1">
-                        <button 
+                        <button
                           onClick={() => setSubAcordeonesStock(prev => ({ ...prev, [nombreSede]: !estaAbierto }))}
                           className="w-full p-3 flex justify-between items-center text-xs font-bold text-sky-200 uppercase bg-[#0b2b48] cursor-pointer border-b border-[#0066b3]/30"
                         >
@@ -1806,7 +2021,7 @@ export default function AdminPage() {
 
           {/* MÓDULO 5: NÓMINA POR OPERARIO Y VALOR */}
           <div className="border border-[#0066b3] bg-[#0b2b48] rounded-2xl overflow-hidden shadow-lg">
-            <button 
+            <button
               onClick={() => toggleModulo('modulo_nomina')}
               className="w-full p-4 flex justify-between items-center text-xs font-black uppercase text-fuchsia-300 bg-[#0b2b48] cursor-pointer"
             >
@@ -1849,7 +2064,7 @@ export default function AdminPage() {
 
           {/* MÓDULO 6: VENTAS E HISTÓRICO */}
           <div className="border border-[#0066b3] bg-[#0b2b48] rounded-2xl overflow-hidden shadow-lg">
-            <button 
+            <button
               onClick={() => toggleModulo('ventas_abanico')}
               className="w-full p-4 flex justify-between items-center text-xs font-black uppercase text-cyan-300 bg-[#0b2b48] cursor-pointer"
             >
@@ -1872,8 +2087,8 @@ export default function AdminPage() {
 
                     return (
                       <div key={nombreSede} className="border border-[#0066b3] bg-[#0b2b48] rounded-xl overflow-hidden shadow-sm">
-                        <button 
-                          onClick={() => setAcordeonesVentasAbanico(prev => ({ ...prev, [nombreSede]: !abierto }))} 
+                        <button
+                          onClick={() => setAcordeonesVentasAbanico(prev => ({ ...prev, [nombreSede]: !abierto }))}
                           className="w-full p-3 flex justify-between items-center text-xs font-bold text-white uppercase cursor-pointer"
                         >
                           <span className="flex items-center gap-2">
@@ -1910,7 +2125,7 @@ export default function AdminPage() {
 
           {/* MÓDULO 7: INTELIGENCIA DE NEGOCIO AMPLIADA (30 DÍAS) Y COMPARATIVO POR SEDE */}
           <div className="border border-[#0066b3] bg-[#0b2b48] rounded-2xl overflow-hidden shadow-lg">
-            <button 
+            <button
               onClick={() => toggleModulo('bi')}
               className="w-full p-4 flex justify-between items-center text-xs font-black uppercase text-amber-300 bg-[#0b2b48] cursor-pointer"
             >
@@ -1924,8 +2139,7 @@ export default function AdminPage() {
 
             {moduloAbierto === 'bi' && (
               <div className="p-3 space-y-3 border-t border-[#0066b3]/30 bg-[#031d35]/60 text-xs">
-                
-                {/* METRICAS DE RESUMEN GENERAL */}
+
                 <div className="grid grid-cols-2 gap-2">
                   <div className="bg-[#0b2b48] border border-[#0066b3] p-2.5 rounded-xl space-y-1">
                     <span className="text-[9px] text-sky-300 font-extrabold uppercase block">📦 Unidades Vendidas</span>
@@ -1940,7 +2154,6 @@ export default function AdminPage() {
                   </div>
                 </div>
 
-                {/* DÍA TOP Y CATEGORÍA POPULAR */}
                 <div className="grid grid-cols-2 gap-2">
                   <div className="bg-[#0b2b48] border border-emerald-500/40 p-2.5 rounded-xl space-y-1">
                     <span className="text-[9px] text-emerald-300 font-extrabold uppercase block">📅 Mejor Día de Ventas</span>
@@ -1959,7 +2172,6 @@ export default function AdminPage() {
                   </div>
                 </div>
 
-                {/* COMPARATIVO ANALÍTICO POR SEDE */}
                 <div className="bg-[#0b2b48] border border-amber-500/50 p-3 rounded-xl space-y-2">
                   <span className="text-[10px] font-black text-amber-300 uppercase block border-b border-amber-500/30 pb-1">
                     🏢 COMPARATIVO DE RENDIMIENTO POR SEDE
@@ -2012,7 +2224,6 @@ export default function AdminPage() {
                   </div>
                 </div>
 
-                {/* TOP 5 MÁS VENDIDOS GLOBAL */}
                 <div className="bg-[#0b2b48] border border-emerald-500/50 p-3 rounded-xl space-y-2">
                   <span className="text-[10px] font-black text-emerald-300 uppercase block border-b border-emerald-500/30 pb-1">
                     🔥 TOP 5 PRODUCTOS MÁS VENDIDOS (GLOBAL)
@@ -2027,7 +2238,6 @@ export default function AdminPage() {
                   </div>
                 </div>
 
-                {/* TOP 5 MENOS VENDIDOS GLOBAL */}
                 <div className="bg-[#0b2b48] border border-rose-500/50 p-3 rounded-xl space-y-2">
                   <span className="text-[10px] font-black text-rose-300 uppercase block border-b border-rose-500/30 pb-1">
                     ❄️ TOP 5 PRODUCTOS MENOS VENDIDOS (GLOBAL)
@@ -2048,7 +2258,7 @@ export default function AdminPage() {
 
           {/* MÓDULO 8: RAPPI (TABLA CAJA) */}
           <div className="border border-[#0066b3] bg-[#0b2b48] rounded-2xl overflow-hidden shadow-lg">
-            <button 
+            <button
               onClick={() => toggleModulo('rappi')}
               className="w-full p-4 flex justify-between items-center text-xs font-black uppercase text-orange-300 bg-[#0b2b48] cursor-pointer"
             >
@@ -2072,7 +2282,7 @@ export default function AdminPage() {
 
           {/* MÓDULO 9: COMPARATIVO MÉTODOS DE PAGO */}
           <div className="border border-[#0066b3] bg-[#0b2b48] rounded-2xl overflow-hidden shadow-lg">
-            <button 
+            <button
               onClick={() => toggleModulo('pagos')}
               className="w-full p-4 flex justify-between items-center text-xs font-black uppercase text-emerald-300 bg-[#0b2b48] cursor-pointer"
             >
@@ -2112,16 +2322,17 @@ export default function AdminPage() {
           <div className="border-2 border-fuchsia-500/80 bg-[#0b2b48] rounded-2xl overflow-hidden shadow-xl">
             <button onClick={() => toggleModulo('gestion_sistema')} className="w-full p-4 flex justify-between items-center text-xs font-black uppercase text-fuchsia-300 bg-[#0b2b48] cursor-pointer">
               <span className="flex items-center gap-2">
-                <span>{moduloAbierto === 'gestion_sistema' ? '👁️‍🗨️' : '👁️'}</span> ⚙️ 10. GESTIÓN DEL SISTEMA (4 PUNTOS)
+                <span>{moduloAbierto === 'gestion_sistema' ? '👁️‍🗨️' : '👁️'}</span> ⚙️ 10. GESTIÓN DEL SISTEMA
               </span>
-              <span className="bg-fuchsia-950/80 text-fuchsia-300 font-bold text-[10px] px-2 py-0.5 rounded border border-fuchsia-500/50">Usuarios y Precios</span>
+              <span className="bg-fuchsia-950/80 text-fuchsia-300 font-bold text-[10px] px-2 py-0.5 rounded border border-fuchsia-500/50">Sedes, Usuarios y Precios</span>
             </button>
 
             {moduloAbierto === 'gestion_sistema' && (
               <div className="p-3 pt-0 space-y-3 border-t border-fuchsia-500/30 bg-[#031d35]/70">
-                <div className="grid grid-cols-2 gap-2 pt-3">
-                  <button onClick={() => setSubPestanaGestion('productos_venta')} className={`py-2 rounded-xl font-extrabold text-[11px] uppercase border ${subPestanaGestion === 'productos_venta' ? 'bg-fuchsia-700 border-fuchsia-400 text-white' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>🏷️ Productos / Precios</button>
-                  <button onClick={() => setSubPestanaGestion('usuarios')} className={`py-2 rounded-xl font-extrabold text-[11px] uppercase border ${subPestanaGestion === 'usuarios' ? 'bg-fuchsia-700 border-fuchsia-400 text-white' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>👤 Usuarios / Roles</button>
+                <div className="grid grid-cols-3 gap-1.5 pt-3">
+                  <button onClick={() => setSubPestanaGestion('productos_venta')} className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaGestion === 'productos_venta' ? 'bg-fuchsia-700 border-fuchsia-400 text-white' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>🏷️ Productos</button>
+                  <button onClick={() => setSubPestanaGestion('usuarios')} className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaGestion === 'usuarios' ? 'bg-fuchsia-700 border-fuchsia-400 text-white' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>👤 Usuarios</button>
+                  <button onClick={() => setSubPestanaGestion('sedes')} className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border ${subPestanaGestion === 'sedes' ? 'bg-fuchsia-700 border-fuchsia-400 text-white' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}>🏢 Sedes</button>
                 </div>
 
                 {subPestanaGestion === 'productos_venta' && (
@@ -2140,7 +2351,22 @@ export default function AdminPage() {
                           </button>
                         ))}
                       </div>
-                      <button onClick={() => setMostrarModalNuevoProdVenta(true)} className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[9px] px-2 py-1 rounded uppercase cursor-pointer">➕ Crear</button>
+                      <button
+                        onClick={() => {
+                          setNuevoProdVentaNombre('');
+                          setNuevoProdVentaPrecio('');
+                          setNuevoProdVentaCategoria(categoriasDisponibles[0] || 'Insumo');
+                          setNuevoProdCuentaInventario(false);
+                          setNuevoProdTipoInventario('empaque');
+                          setNuevoProdNombreInventario('');
+                          setNuevoProdInventarioEditadoManual(false);
+                          setNuevoProdStockInicial('0');
+                          setMostrarModalNuevoProdVenta(true);
+                        }}
+                        className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[9px] px-2 py-1 rounded uppercase cursor-pointer"
+                      >
+                        ➕ Crear
+                      </button>
                     </div>
 
                     {cargandoModulo10 ? (
@@ -2165,13 +2391,13 @@ export default function AdminPage() {
                                 <div className="flex justify-between items-center">
                                   <div>
                                     <span className="font-bold text-white block">{nombreProd}</span>
-                                    <span className="text-[10px] text-sky-300 uppercase font-semibold">Cat: {p.categoria || 'General'}</span>
+                                    <span className="text-[10px] text-sky-300 uppercase font-semibold">Cat: {p.categoria || 'Insumo'}</span>
                                   </div>
-                                  <button 
-                                    onClick={() => toggleEstadoProducto(idProd, estadoActivo)} 
+                                  <button
+                                    onClick={() => toggleEstadoProducto(idProd, estadoActivo)}
                                     className={`text-[9px] px-2.5 py-1 rounded-lg font-black uppercase border cursor-pointer transition-colors ${
-                                      estadoActivo 
-                                        ? 'bg-emerald-950 text-emerald-300 border-emerald-500/60 hover:bg-emerald-900' 
+                                      estadoActivo
+                                        ? 'bg-emerald-950 text-emerald-300 border-emerald-500/60 hover:bg-emerald-900'
                                         : 'bg-rose-950 text-rose-300 border-rose-500/60 hover:bg-rose-900'
                                     }`}
                                   >
@@ -2180,11 +2406,15 @@ export default function AdminPage() {
                                 </div>
                                 <div className="flex gap-2 items-center bg-[#031d35] p-2 rounded-lg border border-[#0066b3]/50">
                                   <span className="text-[11px] text-sky-300 font-bold">Precio ($):</span>
-                                  <input 
-                                    type="number" 
-                                    value={preciosEditados[idProd] !== undefined ? preciosEditados[idProd] : precioActual} 
-                                    onChange={(e) => setPreciosEditados({ ...preciosEditados, [idProd]: Number(e.target.value) })} 
-                                    className="w-28 bg-[#0b2b48] border border-[#00a4ef] text-emerald-300 font-black text-center rounded p-1 text-xs outline-none" 
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={preciosEditados[idProd] !== undefined ? preciosEditados[idProd] : String(precioActual)}
+                                    onChange={(e) => {
+                                      const soloNumeros = e.target.value.replace(/\D/g, '');
+                                      setPreciosEditados({ ...preciosEditados, [idProd]: soloNumeros });
+                                    }}
+                                    className="w-28 bg-[#0b2b48] border border-[#00a4ef] text-emerald-300 font-black text-center rounded p-1 text-xs outline-none"
                                   />
                                   {estaEditado && (
                                     <button onClick={() => guardarPrecioProducto(idProd)} className="bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black px-2 py-1 rounded cursor-pointer">
@@ -2224,11 +2454,11 @@ export default function AdminPage() {
                                     <span className="font-bold text-white block">{u.nombre_completo}</span>
                                     <span className="text-[10px] text-sky-300">Rol: <b className="text-amber-300 uppercase">{u.tipo_usuario || 'operador'}</b></span>
                                   </div>
-                                  <button 
-                                    onClick={() => toggleEstadoUsuario(u.id, estadoUsuarioActivo)} 
+                                  <button
+                                    onClick={() => toggleEstadoUsuario(u.id, estadoUsuarioActivo)}
                                     className={`text-[9px] px-2.5 py-1 rounded-lg font-black uppercase border cursor-pointer transition-colors ${
-                                      estadoUsuarioActivo 
-                                        ? 'bg-emerald-950 text-emerald-300 border-emerald-500/60 hover:bg-emerald-900' 
+                                      estadoUsuarioActivo
+                                        ? 'bg-emerald-950 text-emerald-300 border-emerald-500/60 hover:bg-emerald-900'
                                         : 'bg-rose-950 text-rose-300 border-rose-500/60 hover:bg-rose-900'
                                     }`}
                                   >
@@ -2238,11 +2468,11 @@ export default function AdminPage() {
 
                                 <div className="flex gap-2 items-center bg-[#031d35] p-2 rounded-lg border border-[#0066b3]/50">
                                   <span className="text-[11px] text-sky-300 font-bold">PIN / Clave:</span>
-                                  <input 
-                                    type="text" 
-                                    value={pinesEditados[u.id] !== undefined ? pinesEditados[u.id] : u.codigo_acceso} 
+                                  <input
+                                    type="text"
+                                    value={pinesEditados[u.id] !== undefined ? pinesEditados[u.id] : u.codigo_acceso}
                                     onChange={(e) => setPinesEditados({ ...pinesEditados, [u.id]: e.target.value })}
-                                    className="w-24 bg-[#0b2b48] border border-[#00a4ef] text-emerald-300 font-black text-center rounded p-1 text-xs outline-none" 
+                                    className="w-24 bg-[#0b2b48] border border-[#00a4ef] text-emerald-300 font-black text-center rounded p-1 text-xs outline-none"
                                   />
                                   {pinEditado && (
                                     <button onClick={() => guardarPinUsuario(u.id)} className="bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black px-2 py-1 rounded cursor-pointer">
@@ -2253,6 +2483,71 @@ export default function AdminPage() {
                               </div>
                             );
                           })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {subPestanaGestion === 'sedes' && (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex justify-between items-center bg-[#0b2b48] p-2.5 rounded-xl border border-[#0066b3]">
+                      <div>
+                        <span className="text-xs font-bold text-sky-200 uppercase block">Sedes del Sistema</span>
+                        <span className="text-[10px] text-sky-300">Crea o activa/inactiva sedes</span>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setNuevaSedeNombre('');
+                          setMostrarModalNuevaSede(true);
+                        }}
+                        className="bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[10px] px-2.5 py-1.5 rounded-lg uppercase cursor-pointer shadow"
+                      >
+                        ➕ Crear Sede
+                      </button>
+                    </div>
+
+                    {cargandoModulo10 ? (
+                      <div className="text-center py-6 text-xs text-sky-200 font-bold">Cargando sedes...</div>
+                    ) : (
+                      <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                        {sedesBD.map((s) => {
+                          const sedeActiva = s.activo !== false;
+
+                          return (
+                            <div
+                              key={s.id}
+                              className="bg-[#0b2b48] p-2.5 rounded-xl border border-[#0066b3] flex justify-between items-center gap-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-black text-amber-300 uppercase block truncate">📍 {s.nombre}</span>
+                                <span className="text-[10px] text-emerald-300 font-semibold">
+                                  ID Sede: #{s.id} • Código: {s.codigo || '---'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  onClick={() => {
+                                    setSedeSeleccionadaId(s.id);
+                                    setSubPestanaGestion('productos_venta');
+                                  }}
+                                  className="bg-[#0078d4] hover:bg-[#0066b3] text-white font-bold text-[10px] px-2 py-1.5 rounded-lg uppercase cursor-pointer"
+                                >
+                                  🏷️ Productos
+                                </button>
+                                <button
+                                  onClick={() => toggleEstadoSede(s.id, sedeActiva)}
+                                  className={`text-[9px] px-2.5 py-1.5 rounded-lg font-black uppercase border cursor-pointer transition-colors ${
+                                    sedeActiva
+                                      ? 'bg-emerald-950 text-emerald-300 border-emerald-500/60 hover:bg-emerald-900'
+                                      : 'bg-rose-950 text-rose-300 border-rose-500/60 hover:bg-rose-900'
+                                  }`}
+                                >
+                                  {sedeActiva ? '✓ Activo' : '✕ Inactivo (False)'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -2282,28 +2577,218 @@ export default function AdminPage() {
       {/* MODAL CREAR PRODUCTO */}
       {mostrarModalNuevoProdVenta && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50 font-sans">
-          <div className="bg-[#0b2b48] border-2 border-fuchsia-400 rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-2xl">
+          <div className="bg-[#0b2b48] border-2 border-fuchsia-400 rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex justify-between items-center border-b border-[#0066b3] pb-2">
               <h3 className="text-xs font-black text-white uppercase">➕ Crear Producto</h3>
-              <button onClick={() => setMostrarModalNuevoProdVenta(false)} className="text-sky-300 font-bold">✕</button>
+              <button onClick={() => setMostrarModalNuevoProdVenta(false)} className="text-sky-300 font-bold cursor-pointer">✕</button>
             </div>
             <div className="space-y-3 text-xs">
               <div>
                 <label className="text-[11px] text-sky-200 font-bold block mb-1">Nombre *:</label>
-                <input type="text" placeholder="Ej. Malteada de Fresa" value={nuevoProdVentaNombre} onChange={(e) => setNuevoProdVentaNombre(e.target.value)} className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none" />
+                <input
+                  type="text"
+                  placeholder="Ej. Malteada de Fresa"
+                  value={nuevoProdVentaNombre}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNuevoProdVentaNombre(val);
+                    if (!nuevoProdInventarioEditadoManual) {
+                      setNuevoProdNombreInventario(val);
+                    }
+                  }}
+                  className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none"
+                />
               </div>
               <div>
                 <label className="text-[11px] text-sky-200 font-bold block mb-1">Precio ($) *:</label>
-                <input type="number" placeholder="12000" value={nuevoProdVentaPrecio} onChange={(e) => setNuevoProdVentaPrecio(e.target.value === '' ? '' : Number(e.target.value))} className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none font-bold text-emerald-300" />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="12000"
+                  value={nuevoProdVentaPrecio}
+                  onChange={(e) => {
+                    const soloNumeros = e.target.value.replace(/\D/g, '');
+                    setNuevoProdVentaPrecio(soloNumeros === '' ? '' : Number(soloNumeros));
+                  }}
+                  className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none font-bold text-emerald-300"
+                />
               </div>
               <div>
-                <label className="text-[11px] text-sky-200 font-bold block mb-1">Categoría:</label>
-                <input type="text" placeholder="Ej. paletas..." value={nuevoProdVentaCategoria} onChange={(e) => setNuevoProdVentaCategoria(e.target.value)} className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none" />
+                <label className="text-[11px] text-sky-200 font-bold block mb-1">Categoría *:</label>
+                <select
+                  value={nuevoProdVentaCategoria || categoriasDisponibles[0] || 'Insumo'}
+                  onChange={(e) => {
+                    const cat = e.target.value;
+                    setNuevoProdVentaCategoria(cat);
+                    if (cat.toLowerCase().includes('paleta')) {
+                      setNuevoProdTipoInventario('paleta');
+                    } else {
+                      setNuevoProdTipoInventario('empaque');
+                    }
+                  }}
+                  className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none font-bold"
+                >
+                  {categoriasDisponibles.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* PREGUNTA INVENTARIO DIARIO */}
+              <div className="pt-1 space-y-2">
+                <label className="text-[11px] text-amber-300 font-extrabold block">
+                  📋 ¿Se cuenta en el inventario diario? *:
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNuevoProdCuentaInventario(false)}
+                    className={`py-2.5 rounded-xl font-black text-[11px] uppercase border cursor-pointer transition-all ${
+                      !nuevoProdCuentaInventario
+                        ? 'bg-rose-700 border-rose-400 text-white shadow'
+                        : 'bg-[#031d35] border-[#0066b3] text-sky-300'
+                    }`}
+                  >
+                    ✕ No
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNuevoProdCuentaInventario(true)}
+                    className={`py-2.5 rounded-xl font-black text-[11px] uppercase border cursor-pointer transition-all ${
+                      nuevoProdCuentaInventario
+                        ? 'bg-emerald-600 border-emerald-300 text-white shadow'
+                        : 'bg-[#031d35] border-[#0066b3] text-sky-300'
+                    }`}
+                  >
+                    ✓ Sí, Contar Diario
+                  </button>
+                </div>
+
+                {nuevoProdCuentaInventario && (
+                  <div className="bg-[#031d35] border border-emerald-500/60 rounded-xl p-3 space-y-2.5 mt-2">
+                    <div>
+                      <span className="text-[10px] text-sky-300 font-bold uppercase block mb-1">
+                        Tipo en inventario:
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setNuevoProdTipoInventario('empaque')}
+                          className={`py-2 rounded-lg font-extrabold text-[10px] uppercase border cursor-pointer ${
+                            nuevoProdTipoInventario === 'empaque'
+                              ? 'bg-[#0078d4] border-sky-300 text-white'
+                              : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'
+                          }`}
+                        >
+                          📦 Empaque / Insumo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNuevoProdTipoInventario('paleta')}
+                          className={`py-2 rounded-lg font-extrabold text-[10px] uppercase border cursor-pointer ${
+                            nuevoProdTipoInventario === 'paleta'
+                              ? 'bg-[#0078d4] border-sky-300 text-white'
+                              : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'
+                          }`}
+                        >
+                          🍦 Paleta
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] text-sky-300 font-bold uppercase block mb-1">
+                        Nombre en conteo diario (ej. Vaso Malteada):
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ej. Vaso Malteada"
+                        value={nuevoProdNombreInventario}
+                        onChange={(e) => {
+                          setNuevoProdInventarioEditadoManual(true);
+                          setNuevoProdNombreInventario(e.target.value);
+                        }}
+                        className="w-full bg-[#0b2b48] border border-[#0066b3] text-white p-2 rounded-lg outline-none text-xs font-bold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] text-sky-300 font-bold uppercase block mb-1">
+                        Stock inicial en esta sede:
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="0"
+                        value={nuevoProdStockInicial}
+                        onChange={(e) => {
+                          const soloNumeros = e.target.value.replace(/\D/g, '');
+                          setNuevoProdStockInicial(soloNumeros);
+                        }}
+                        className="w-full bg-[#0b2b48] border border-[#0066b3] text-emerald-300 p-2 rounded-lg outline-none text-xs font-black"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
             <div className="flex gap-2 pt-2">
-              <button onClick={() => setMostrarModalNuevoProdVenta(false)} className="w-1/2 bg-[#031d35] text-sky-200 font-bold py-2 rounded-xl text-xs uppercase border border-[#0066b3]">Cancelar</button>
-              <button onClick={crearProductoVentaBD} className="w-1/2 bg-emerald-600 hover:bg-emerald-500 text-white font-black py-2 rounded-xl text-xs uppercase shadow">Guardar</button>
+              <button
+                onClick={() => setMostrarModalNuevoProdVenta(false)}
+                disabled={guardandoNuevoProd}
+                className="w-1/2 bg-[#031d35] text-sky-200 font-bold py-2 rounded-xl text-xs uppercase border border-[#0066b3] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={crearProductoVentaBD}
+                disabled={guardandoNuevoProd}
+                className="w-1/2 bg-emerald-600 hover:bg-emerald-500 text-white font-black py-2 rounded-xl text-xs uppercase shadow cursor-pointer disabled:opacity-50"
+              >
+                {guardandoNuevoProd ? 'Guardando...' : 'Guardar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CREAR SEDE */}
+      {mostrarModalNuevaSede && (
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50 font-sans">
+          <div className="bg-[#0b2b48] border-2 border-fuchsia-400 rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-2xl">
+            <div className="flex justify-between items-center border-b border-[#0066b3] pb-2">
+              <h3 className="text-xs font-black text-white uppercase">🏢 Crear Sede</h3>
+              <button onClick={() => setMostrarModalNuevaSede(false)} className="text-sky-300 font-bold cursor-pointer">✕</button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="text-[11px] text-sky-200 font-bold block mb-1">Nombre *:</label>
+                <input
+                  type="text"
+                  placeholder="Ej. Unicentro"
+                  value={nuevaSedeNombre}
+                  onChange={(e) => setNuevaSedeNombre(e.target.value)}
+                  className="w-full bg-[#031d35] border border-[#0066b3] text-white p-2 rounded-xl outline-none"
+                />
+              </div>
+            </div>
+            <div className="flex gap-2 pt-2">
+              <button
+                onClick={() => setMostrarModalNuevaSede(false)}
+                disabled={guardandoNuevaSede}
+                className="w-1/2 bg-[#031d35] text-sky-200 font-bold py-2 rounded-xl text-xs uppercase border border-[#0066b3] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={crearSedeBD}
+                disabled={guardandoNuevaSede}
+                className="w-1/2 bg-emerald-600 hover:bg-emerald-500 text-white font-black py-2 rounded-xl text-xs uppercase shadow cursor-pointer disabled:opacity-50"
+              >
+                {guardandoNuevaSede ? 'Guardando...' : 'Guardar'}
+              </button>
             </div>
           </div>
         </div>
