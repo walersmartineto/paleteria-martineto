@@ -16,6 +16,18 @@ const obtenerFechaLocalStr = (fechaRaw: any): string => {
   return str;
 };
 
+// RESTAR UN DÍA A UNA FECHA YYYY-MM-DD
+const restarUnDia = (fechaStr: string): string => {
+  if (!fechaStr) return '';
+  const [anio, mes, dia] = fechaStr.split('-').map(Number);
+  if (!anio || !mes || !dia) return fechaStr;
+  const d = new Date(anio, mes - 1, dia - 1);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
 // 2. OBTENER HORA TAL CUAL DE LA COLUMNA FECHA DE LA TABLA CAJA
 const obtenerHoraLocalStr = (fechaRaw: any): string => {
   if (!fechaRaw) return '--:--';
@@ -42,6 +54,23 @@ const obtenerHoraLocalStr = (fechaRaw: any): string => {
   return '--:--';
 };
 
+// HELPER PARA PARSEAR JSON DE FORMA SEGURA
+const parsearJsonSeguro = (val: any): any => {
+  if (!val) return null;
+  if (typeof val === 'object') return val;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        return JSON.parse(trimmed);
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+};
+
 export default function AdminPage() {
   const router = useRouter();
   const { sedeData } = useSede();
@@ -57,12 +86,13 @@ export default function AdminPage() {
   const [moduloAbierto, setModuloAbierto] = useState<string | null>(null);
   
   // SUBPESTAÑAS
-  const [subPestanaLogistica, setSubPestanaLogistica] = useState<'por_sede' | 'por_proveedor'>('por_sede');
+  const [subPestanaLogistica, setSubPestanaLogistica] = useState<'por_sede' | 'por_proveedor' | 'entregados'>('por_sede');
   const [subPestanaCierres, setSubPestanaCierres] = useState<'caja' | 'descuadres' | 'gastos'>('caja');
 
   // SUB-ACORDEONES INTERNOS
   const [subAcordeonesSedesLogistica, setSubAcordeonesSedesLogistica] = useState<{ [key: string]: boolean }>({});
   const [subAcordeonesProvLogistica, setSubAcordeonesProvLogistica] = useState<{ [key: string]: boolean }>({});
+  const [subAcordeonesEntregadosLogistica, setSubAcordeonesEntregadosLogistica] = useState<{ [key: string]: boolean }>({});
   const [subAcordeonesDescuadres, setSubAcordeonesDescuadres] = useState<{ [key: string]: boolean }>({});
   const [subAcordeonesGastos, setSubAcordeonesGastos] = useState<{ [key: string]: boolean }>({});
   const [acordeonesCierres, setAcordeonesCierres] = useState<{ [key: string]: boolean }>({});
@@ -75,6 +105,7 @@ export default function AdminPage() {
   const [mapaSedes, setMapaSedes] = useState<{ [id: number]: string }>({});
   const [usuariosBD, setUsuariosBD] = useState<{ [id: number]: string }>({});
   const [pedidos, setPedidos] = useState<any[]>([]);
+  const [pedidosRaw, setPedidosRaw] = useState<any[]>([]);
   const [productosBD, setProductosBD] = useState<any[]>([]);
   const [registrosCaja, setRegistrosCaja] = useState<any[]>([]);
   const [registrosGastos, setRegistrosGastos] = useState<any[]>([]);
@@ -179,6 +210,8 @@ export default function AdminPage() {
       const fechaHace30DiasStr = hace30DiasObj.toISOString().split('T')[0];
 
       const { data: pedidosDataRaw } = await supabase.from('pedidos_insumos').select('*');
+      setPedidosRaw(pedidosDataRaw || []);
+
       const pedidosData = (pedidosDataRaw || []).filter(row => {
         if (!row.fecha) return false;
         const fRow = obtenerFechaLocalStr(row.fecha);
@@ -351,7 +384,123 @@ export default function AdminPage() {
     });
   })();
 
-  const pedidosPendientesCompra = pedidos.filter(p => p.estado === 'pendiente');
+  const fechaInicioMenosUno = restarUnDia(fechaInicio);
+  const fechaFinMenosUno = restarUnDia(fechaFin);
+
+  // PEDIDOS PENDIENTES DE COMPRA (FECHA SELECCIONADA MENOS 1 DÍA PARA POR SEDE Y PROVEEDOR)
+  const pedidosPendientesCompra = pedidosRaw.filter(row => {
+    if (String(row.estado || '').trim().toLowerCase() !== 'pendiente') return false;
+    if (!row.fecha) return false;
+    const fRow = obtenerFechaLocalStr(row.fecha);
+    return fRow >= fechaInicioMenosUno && fRow <= fechaFinMenosUno;
+  });
+
+  // PRODUCTOS ENTREGADOS POR SEDE (TOMA LA FECHA SELECCIONADA MENOS 1 DÍA Y ESTADO ENTREGADO)
+  const resumenEntregadosPorSede = (() => {
+    const mapa: { [nombreSede: string]: { [prod: string]: number } } = {};
+
+    sedesBD.forEach(s => {
+      mapa[s.nombre] = {};
+    });
+
+    const pedidosEntregadosFiltrados = pedidosRaw.filter(row => {
+      const est = String(row.estado || '').trim().toLowerCase();
+      const esEntregado =
+        est === 'entregado' ||
+        est === 'entregada' ||
+        est === 'completado' ||
+        est === 'despachado' ||
+        row.entregado === true;
+      if (!esEntregado) return false;
+
+      const fPedido = row.fecha ? obtenerFechaLocalStr(row.fecha) : '';
+      return fPedido !== '' && fPedido >= fechaInicioMenosUno && fPedido <= fechaFinMenosUno;
+    });
+
+    const extraerItemsDeValor = (nombreSede: string, origen: any) => {
+      const parsed = parsearJsonSeguro(origen);
+      if (!parsed) return;
+
+      if (Array.isArray(parsed)) {
+        parsed.forEach(item => {
+          if (item && typeof item === 'object') {
+            const nombreProd = String(item.nombre || item.producto || item.item || '').trim();
+            const cant =
+              Number(
+                item.entregado ??
+                  item.cantidad_entregada ??
+                  item.despachado ??
+                  item.cantidad ??
+                  item.cant ??
+                  item.total ??
+                  0
+              ) || 0;
+            if (nombreProd && cant > 0) {
+              mapa[nombreSede][nombreProd] = (mapa[nombreSede][nombreProd] || 0) + cant;
+            }
+          }
+        });
+        return;
+      }
+
+      if (typeof parsed === 'object') {
+        Object.entries(parsed).forEach(([k, v]) => {
+          if (v === null || v === undefined) return;
+          if (typeof v === 'number' || typeof v === 'string') {
+            const cant = Number(v) || 0;
+            if (cant > 0) {
+              mapa[nombreSede][k] = (mapa[nombreSede][k] || 0) + cant;
+            }
+          } else if (typeof v === 'object') {
+            const obj = v as any;
+            const cant =
+              Number(
+                obj.entregado ??
+                  obj.cantidad_entregada ??
+                  obj.despachado ??
+                  obj.cantidad ??
+                  obj.cant ??
+                  obj.pedido ??
+                  obj.total ??
+                  0
+              ) || 0;
+            if (cant > 0) {
+              mapa[nombreSede][k] = (mapa[nombreSede][k] || 0) + cant;
+            }
+          }
+        });
+      }
+    };
+
+    pedidosEntregadosFiltrados.forEach(p => {
+      if (!mapaSedes[p.sede_id]) return;
+      const nombreSede = getNombreSede(p.sede_id);
+      if (!mapa[nombreSede]) mapa[nombreSede] = {};
+
+      const columnasEntrega = Object.keys(p).filter(col => {
+        const c = col.toLowerCase();
+        return (
+          (c.includes('entregad') || c.includes('despach') || c.includes('recibid')) &&
+          c !== 'estado' &&
+          !c.startsWith('fecha') &&
+          !c.endsWith('_id')
+        );
+      });
+
+      const itemsAntes = Object.keys(mapa[nombreSede]).length;
+      columnasEntrega.forEach(col => extraerItemsDeValor(nombreSede, p[col]));
+
+      if (Object.keys(mapa[nombreSede]).length === itemsAntes) {
+        extraerItemsDeValor(nombreSede, p.pedidos_paletas);
+        extraerItemsDeValor(nombreSede, p.pedidos_richi);
+        extraerItemsDeValor(nombreSede, p.pedidos_produccion);
+        extraerItemsDeValor(nombreSede, p.pedidos_insumos);
+        extraerItemsDeValor(nombreSede, p.pedidos_aseo);
+      }
+    });
+
+    return mapa;
+  })();
 
   const resumenComprasPorSede = (() => {
     const mapa: { [nombreSede: string]: { [prod: string]: number } } = {};
@@ -1130,18 +1279,24 @@ export default function AdminPage() {
             {moduloAbierto === 'logistica' && (
               <div className="p-3 space-y-3 border-t border-[#0066b3]/30 bg-[#031d35]/60">
                 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-1.5">
                   <button 
                     onClick={() => setSubPestanaLogistica('por_sede')} 
-                    className={`py-2 rounded-xl font-extrabold text-[11px] uppercase border transition-all ${subPestanaLogistica === 'por_sede' ? 'bg-amber-600 border-amber-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}
+                    className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border transition-all cursor-pointer ${subPestanaLogistica === 'por_sede' ? 'bg-amber-600 border-amber-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}
                   >
                     📍 Por Sede
                   </button>
                   <button 
                     onClick={() => setSubPestanaLogistica('por_proveedor')} 
-                    className={`py-2 rounded-xl font-extrabold text-[11px] uppercase border transition-all ${subPestanaLogistica === 'por_proveedor' ? 'bg-amber-600 border-amber-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}
+                    className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border transition-all cursor-pointer ${subPestanaLogistica === 'por_proveedor' ? 'bg-amber-600 border-amber-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-sky-300'}`}
                   >
-                    🏪 Por Proveedor
+                    🏪 Proveedor
+                  </button>
+                  <button 
+                    onClick={() => setSubPestanaLogistica('entregados')} 
+                    className={`py-2 px-1 rounded-xl font-extrabold text-[10px] uppercase border transition-all cursor-pointer ${subPestanaLogistica === 'entregados' ? 'bg-emerald-600 border-emerald-400 text-white shadow-md' : 'bg-[#0b2b48] border-[#0066b3] text-emerald-300'}`}
+                  >
+                    ✅ Entregados
                   </button>
                 </div>
 
@@ -1246,6 +1401,59 @@ export default function AdminPage() {
                         );
                       })
                     )}
+                  </div>
+                )}
+
+                {/* VISTA: PRODUCTOS ENTREGADOS POR SEDE (FECHA SELECCIONADA MENOS 1 DÍA) */}
+                {subPestanaLogistica === 'entregados' && (
+                  <div className="space-y-3 pt-1">
+                    {Object.entries(resumenEntregadosPorSede).map(([nombreSede, productosSede]) => {
+                      const estaAbierto = !!subAcordeonesEntregadosLogistica[nombreSede];
+                      const listaProds = Object.entries(productosSede).sort((a, b) =>
+                        a[0].localeCompare(b[0], 'es', { sensitivity: 'base' })
+                      );
+                      const totalUnidsSede = listaProds.reduce((acc, [_, val]) => acc + (Number(val) || 0), 0);
+
+                      return (
+                        <div key={nombreSede} className="border border-emerald-500/60 bg-[#0b2b48] rounded-xl overflow-hidden shadow-sm">
+                          <button 
+                            onClick={() => setSubAcordeonesEntregadosLogistica(prev => ({ ...prev, [nombreSede]: !estaAbierto }))}
+                            className="w-full p-3 flex justify-between items-center text-xs font-black text-emerald-300 uppercase bg-[#0b2b48] cursor-pointer border-b border-emerald-500/30"
+                          >
+                            <span className="flex items-center gap-2">
+                              <span>{estaAbierto ? '👁️‍🗨️' : '👁️'}</span> ✅ SEDE: {nombreSede}
+                            </span>
+                            <span className="text-[10px] bg-emerald-950 text-emerald-300 px-2 py-0.5 rounded border border-emerald-500/40 font-bold">
+                              {listaProds.length} Ítems ({totalUnidsSede} unids)
+                            </span>
+                          </button>
+
+                          {estaAbierto && (
+                            <div className="p-3 bg-[#031d35]/80">
+                              <div className="bg-[#0b2b48] p-2.5 rounded-lg border border-emerald-500/40 space-y-1">
+                                <span className="text-[10px] font-bold text-emerald-300 uppercase block border-b border-[#0066b3]/30 pb-1">
+                                  📦 Productos Entregados ({fechaInicio === fechaFin ? fechaInicio : `${fechaInicio} a ${fechaFin}`})
+                                </span>
+                                {listaProds.length === 0 ? (
+                                  <p className="text-center text-[11px] text-sky-300 py-2">
+                                    Sin productos entregados en este rango de fechas.
+                                  </p>
+                                ) : (
+                                  <div className="divide-y divide-[#0066b3]/20">
+                                    {listaProds.map(([pNombre, pCant]) => (
+                                      <div key={pNombre} className="flex justify-between items-center py-1 text-xs text-white">
+                                        <span>• {pNombre}</span>
+                                        <span className="font-black text-emerald-400">x{pCant}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 

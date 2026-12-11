@@ -1825,13 +1825,49 @@ export default function PosPage() {
   async function handleGuardarCierreFinal() {
     if (guardandoCierre) return;
 
-    if (nominasDiaBD.length === 0) {
-      alert('⚠️ No se puede realizar el cierre sin registrar el pago de nómina del día.');
+    if (resumenPedidoActual.length > 0) {
+      alert('⚠️ Tienes productos en el Módulo de Pedidos sin enviar a bodega.');
       return;
     }
 
-    if (resumenPedidoActual.length > 0) {
-      alert('⚠️ Tienes productos en el Módulo de Pedidos sin enviar a bodega.');
+    // Verificar si la caja está abierta para guardar todo; si ya está cerrada, solo vuelve al login
+    const idSede = Number(sesion?.sede_id || sedeIdActual);
+    const inicioDia = obtenerInicioDiaColombia();
+    let estadoCajaActual = cajaDataActual?.estado || null;
+
+    if (cajaIdActual) {
+      const { data: cajaEstadoBD, error: errorEstadoCaja } = await supabase
+        .from('caja')
+        .select('estado')
+        .eq('id', cajaIdActual)
+        .maybeSingle();
+
+      if (!errorEstadoCaja && cajaEstadoBD) {
+        estadoCajaActual = cajaEstadoBD.estado;
+      }
+    } else {
+      const { data: cajaHoyBD, error: errorCajaHoy } = await supabase
+        .from('caja')
+        .select('id, estado')
+        .eq('sede_id', idSede)
+        .gte('fecha', inicioDia)
+        .order('id', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!errorCajaHoy && cajaHoyBD) {
+        estadoCajaActual = cajaHoyBD.estado;
+      }
+    }
+
+    if (estadoCajaActual !== 'abierta') {
+      localStorage.removeItem('martineto_session');
+      router.replace('/login');
+      return;
+    }
+
+    if (nominasDiaBD.length === 0) {
+      alert('⚠️ No se puede realizar el cierre sin registrar el pago de nómina del día.');
       return;
     }
 
@@ -1852,11 +1888,9 @@ export default function PosPage() {
     );
 
     const fechaRealSQL = obtenerFechaHoraColombia();
-    const inicioDia = obtenerInicioDiaColombia();
 
     setGuardandoCierre(true);
     try {
-      const idSede = Number(sesion?.sede_id || sedeIdActual);
       const usuarioId = sesion?.usuario_id || sesion?.id;
       const totalPaletasContadas =
         totalPaletasCierre === '' ? obtenerStockActualBD('Total Paletas') : Number(totalPaletasCierre);
@@ -2142,7 +2176,7 @@ export default function PosPage() {
             moduloActivo === 'movimientos' ? 'bg-[#00a4ef] text-white shadow-md' : 'bg-[#051829] text-sky-300 border border-[#0066b3] hover:text-white'
           }`}
         >
-          1. 📦 APERTURA Y MOVIMIENTOS
+1. 📦 APERTURA Y MOVIMIENTOS
         </button>
         <button
           type="button"
@@ -2157,7 +2191,7 @@ export default function PosPage() {
             moduloActivo === 'pedidos' ? 'bg-[#00a4ef] text-white shadow-md' : 'bg-[#051829] text-sky-300 border border-[#0066b3] hover:text-white'
           }`}
         >
-          2. 🚚 PEDIDOS
+2. 🚚 PEDIDOS
         </button>
         <button
           type="button"
@@ -2172,7 +2206,7 @@ export default function PosPage() {
             moduloActivo === 'gastos' ? 'bg-amber-600 text-white shadow-md' : 'bg-[#051829] text-sky-300 border border-[#0066b3] hover:text-white'
           }`}
         >
-          3. 💸 GASTOS
+3. 💸 GASTOS
         </button>
         <button
           type="button"
@@ -2187,7 +2221,7 @@ export default function PosPage() {
             moduloActivo === 'ventas' ? 'bg-emerald-600 text-white shadow-md' : 'bg-[#051829] text-sky-300 border border-[#0066b3] hover:text-white'
           }`}
         >
-          4. 🛒 VENTAS
+4. 🛒 VENTAS
         </button>
         <button
           type="button"
@@ -2202,7 +2236,7 @@ export default function PosPage() {
             moduloActivo === 'nomina' ? 'bg-purple-600 text-white shadow-md' : 'bg-[#051829] text-sky-300 border border-[#0066b3] hover:text-white'
           }`}
         >
-          5. 💼 NÓMINA / TURNO
+5. 💼 NÓMINA / TURNO
         </button>
         <button
           type="button"
@@ -2217,7 +2251,7 @@ export default function PosPage() {
             moduloActivo === 'cierre' ? 'bg-rose-600 text-white shadow-md' : 'bg-[#051829] text-sky-300 border border-[#0066b3] hover:text-white'
           }`}
         >
-          6. 🔒 CIERRE
+6. 🔒 CIERRE
         </button>
       </nav>
 
@@ -2636,7 +2670,7 @@ export default function PosPage() {
         <div className="bg-[#0b2b48] border border-[#0066b3] p-5 rounded-2xl space-y-4 shadow-md max-w-2xl mx-auto">
           <div className="flex justify-between items-center border-b border-[#0066b3]/50 pb-2">
             <h2 className="text-sm font-black text-white flex items-center gap-1.5">
-              3. 💸 Registro de Gastos Directos de Insumos
+3. 💸 Registro de Gastos Directos de Insumos
             </h2>
             <span className="text-xs font-black text-amber-300 bg-[#051829] px-3 py-1 rounded-full border border-amber-500/40">
               Total Gastos Insumos: {formatearMoneda(totalGastosHoy) || '$ 0'}
@@ -3319,7 +3353,7 @@ export default function PosPage() {
           <div className="lg:col-span-6 bg-[#0b2b48] border border-[#0066b3] p-5 rounded-2xl space-y-4 shadow-md">
             <div className="flex justify-between items-center border-b border-[#0066b3]/50 pb-2">
               <h2 className="text-sm font-black text-white flex items-center gap-1.5">
-                5. 💼 Registro de Nómina
+5. 💼 Registro de Nómina
               </h2>
               <span className="bg-purple-900/60 border border-purple-500/50 text-purple-200 text-[10px] font-black px-2.5 py-1 rounded-full uppercase">
                 Turno: {sesion?.turno_nombre || 'General'}
